@@ -1,0 +1,16 @@
+# Use with a separate Compose project; the normal stack remains disabled.
+services:
+  backend:
+    environment:
+      APP_FILES_API_ENABLED: "true"
+      APP_FILES_WORKER_ENABLED: "true"
+      APP_FILES_CLEANUP_ENABLED: "true"
+      APP_FILES_CLEANUP_INTERVAL_MS: "2000"
+      APP_FILES_CLEANUP_INITIAL_DELAY_MS: "2000"
+      APP_SHARES_ENABLED: "true"
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_ENABLE_EXPERIMENTAL_FILES: "true"
+        VITE_ENABLE_SHARING: "true"

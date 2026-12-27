@@ -1,0 +1,125 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: filesharing
+      POSTGRES_USER: filesharing
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U filesharing -d filesharing"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  backend:
+    build: ./backend
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/filesharing
+      DB_USERNAME: filesharing
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      OIDC_JWK_SET_URI: http://identity:8080/realms/filesharing/protocol/openid-connect/certs
+      SMTP_HOST: mail
+      SMTP_PORT: 1025
+      STORAGE_ENDPOINT: http://storage:9000
+      STORAGE_BUCKET: filesharing-private
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${STORAGE_APP_USER:?Set STORAGE_APP_USER in .env}
+      AWS_SECRET_ACCESS_KEY: ${STORAGE_APP_PASSWORD:?Set STORAGE_APP_PASSWORD in .env}
+      MALWARE_SCANNER_HOST: scanner
+      APP_FILES_API_ENABLED: "true"
+      APP_FILES_WORKER_ENABLED: "true"
+      APP_FILES_CLEANUP_ENABLED: "true"
+      APP_SHARES_ENABLED: "true"
+      STORAGE_RECONCILER_USER: ${STORAGE_RECONCILER_USER:?Set STORAGE_RECONCILER_USER in .env}
+      STORAGE_RECONCILER_PASSWORD: ${STORAGE_RECONCILER_PASSWORD:?Set STORAGE_RECONCILER_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-18080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+  identity:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?Set KEYCLOAK_ADMIN_USERNAME in .env}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_HOSTNAME: http://localhost:8180
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./dev/keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
+      - keycloak_data:/opt/keycloak/data
+  mail:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:8025:8025"
+  storage:
+    image: cgr.dev/chainguard/minio@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${STORAGE_ROOT_USER:?Set STORAGE_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${STORAGE_ROOT_PASSWORD:?Set STORAGE_ROOT_PASSWORD in .env}
+    volumes:
+      - storage_data:/data
+  scanner:
+    image: clamav/clamav:1.4
+    entrypoint: ["/bin/sh", "/opt/filesharing/start.sh"]
+    volumes:
+      - clamav_data:/var/lib/clamav
+      - ./dev/clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+      - ./dev/clamav/start.sh:/opt/filesharing/start.sh:ro
+  storage-init:
+    build: ./dev/storage
+    depends_on:
+      - storage
+    environment:
+      STORAGE_ROOT_USER: ${STORAGE_ROOT_USER:?Set STORAGE_ROOT_USER in .env}
+      STORAGE_ROOT_PASSWORD: ${STORAGE_ROOT_PASSWORD:?Set STORAGE_ROOT_PASSWORD in .env}
+      STORAGE_APP_USER: ${STORAGE_APP_USER:?Set STORAGE_APP_USER in .env}
+      STORAGE_APP_PASSWORD: ${STORAGE_APP_PASSWORD:?Set STORAGE_APP_PASSWORD in .env}
+      STORAGE_RECONCILER_USER: ${STORAGE_RECONCILER_USER:?Set STORAGE_RECONCILER_USER in .env}
+      STORAGE_RECONCILER_PASSWORD: ${STORAGE_RECONCILER_PASSWORD:?Set STORAGE_RECONCILER_PASSWORD in .env}
+    volumes:
+      - ./dev/storage/init.sh:/init.sh:ro
+      - ./dev/storage/policy.json:/policy.json:ro
+      - ./dev/storage/reconcile-policy.json:/reconcile-policy.json:ro
+    entrypoint: ["/bin/sh", "/init.sh"]
+  storage-test:
+    profiles: ["test"]
+    image: maven:3.9-eclipse-temurin-21
+    working_dir: /app
+    command: ["mvn", "-B", "-q", "-Dtest=ObjectStorageIntegrationTest,OrphanStorageIntegrationTest,OrphanReconciliationIntegrationTest,ClamAvIntegrationTest", "test"]
+    volumes:
+      - ./backend:/app
+    environment:
+      RUN_STORAGE_TESTS: "true"
+      DB_URL: jdbc:postgresql://db:5432/filesharing
+      DB_USERNAME: filesharing
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      STORAGE_ENDPOINT: http://storage:9000
+      MALWARE_SCANNER_HOST: scanner
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${STORAGE_APP_USER:?Set STORAGE_APP_USER in .env}
+      AWS_SECRET_ACCESS_KEY: ${STORAGE_APP_PASSWORD:?Set STORAGE_APP_PASSWORD in .env}
+      STORAGE_RECONCILER_USER: ${STORAGE_RECONCILER_USER:?Set STORAGE_RECONCILER_USER in .env}
+      STORAGE_RECONCILER_PASSWORD: ${STORAGE_RECONCILER_PASSWORD:?Set STORAGE_RECONCILER_PASSWORD in .env}
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_ENABLE_EXPERIMENTAL_FILES: "true"
+        VITE_ENABLE_SHARING: "true"
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - backend
+volumes:
+  postgres_data:
+  keycloak_data:
+  storage_data:
+  clamav_data:

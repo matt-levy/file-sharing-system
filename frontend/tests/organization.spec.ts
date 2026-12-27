@@ -1,0 +1,302 @@
+import { test, expect, type Page } from '@playwright/test';
+import { randomUUID, randomBytes } from 'node:crypto';
+
+async function emailLink(page: Page, address: string, marker: string): Promise<string> {
+  let link = '';
+  await expect.poll(async () => {
+    const list = await (await page.request.get('http://localhost:8025/api/v1/messages')).json();
+    for (const message of list.messages.filter((item: { To: { Address: string }[] }) => item.To?.some(to => to.Address === address))) {
+      const detail = await (await page.request.get(`http://localhost:8025/api/v1/message/${message.ID}`)).json();
+      link = detail.Text?.match(/https?:\/\/[^\s]+/g)?.find((url: string) => url.includes(marker)) || '';
+      if (link) return true;
+    }
+    return false;
+  }, { timeout: 30_000 }).toBe(true);
+  return link;
+}
+
+async function register(page: Page, address: string, username: string, password: string) {
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.locator('#firstName').fill('Browser');
+  await page.locator('#lastName').fill('Test');
+  await page.locator('#email').fill(address);
+  await page.locator('#username').fill(username);
+  await page.locator('#password').fill(password);
+  await page.locator('#password-confirm').fill(password);
+  await page.locator('input[type=submit]').click();
+  await page.goto(await emailLink(page, address, '/login-actions/'));
+  await expect(page.getByRole('heading', { name: 'Your organizations' })).toBeVisible();
+}
+
+test('keeps the welcome screen usable on a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('http://localhost:5173');
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create account' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+function cleanPdf(): Buffer {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>',
+    '<< /Length 0 >>\nstream\n\nendstream',
+  ];
+  let pdf='%PDF-1.4\n';
+  const offsets=[0];
+  objects.forEach((object,index)=>{ offsets.push(Buffer.byteLength(pdf)); pdf+=`${index+1} 0 obj\n${object}\nendobj\n`; });
+  const xref=Buffer.byteLength(pdf);
+  pdf+=`xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) pdf+=`${String(offset).padStart(10,'0')} 00000 n \n`;
+  pdf+=`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf,'ascii');
+}
+
+test('shares a scanned PDF only with its verified recipient and revokes access', async ({ page, browser }) => {
+  test.setTimeout(150_000);
+  const id=randomUUID().replaceAll('-', ''), password=`A!${randomBytes(18).toString('hex')}z9`;
+  const recipientAddress=`shared${id}@example.test`, name=`document-${id}.pdf`;
+  await page.goto('http://localhost:5173');
+  await register(page,`sender${id}@example.test`,`sender${id}`,password);
+  await page.getByLabel('Organization name').fill(`Sharing ${id}`);
+  await page.getByRole('button',{name:'Create organization'}).click();
+  await page.getByRole('button',{name:'Open organization'}).click();
+  await page.locator('input[type=file]').first().setInputFiles({name,mimeType:'application/pdf',buffer:cleanPdf()});
+  await expect(page.getByRole('button',{name:'Share version 1'})).toBeVisible({timeout:60_000});
+  await page.getByLabel('Upload a new version').setInputFiles({name,mimeType:'application/pdf',buffer:cleanPdf()});
+  await expect(page.getByRole('button',{name:'Download version 2'})).toBeVisible({timeout:60_000});
+  await page.getByLabel('Upload a new version').setInputFiles({name,mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nmalformed\n%%EOF')});
+  await expect(page.getByText(/Version 3 · rejected/)).toBeVisible({timeout:60_000});
+  await expect(page.getByRole('button',{name:'Download version 3'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Share version 1'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Recipient email').fill(recipientAddress);
+  await dialog.getByRole('button',{name:'Send invitation'}).click();
+  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  const link=await emailLink(page,recipientAddress,'#share=');
+  const otherContext=await browser.newContext(), other=await otherContext.newPage();
+  await other.goto(link);
+  await register(other,`wrong${id}@example.test`,`wrong${id}`,password);
+  await other.getByRole('button',{name:'Download shared document'}).click();
+  await expect(other.getByRole('alert')).toContainText('Unable to access');
+  await otherContext.close();
+  const context=await browser.newContext(), recipient=await context.newPage();
+  await recipient.goto(link);
+  await register(recipient,recipientAddress,`shared${id}`,password);
+  const download=recipient.waitForEvent('download');
+  await recipient.getByRole('button',{name:'Download shared document'}).click();
+  expect((await download).suggestedFilename()).toBe('shared-document.pdf');
+  await page.getByRole('button',{name:'Revoke'}).click();
+  await expect(page.getByText('Share revoked.')).toBeVisible();
+  await recipient.getByRole('button',{name:'Download shared document'}).click();
+  await expect(recipient.getByRole('alert')).toContainText('Unable to access');
+  await context.close();
+});
+
+test('registers, signs in, and creates an organization through the UI', async ({ page }) => {
+  const unique = randomUUID().replaceAll('-', '');
+  const username = `test${unique}`;
+  const password = `A!${randomBytes(18).toString('hex')}z9`;
+  const organization = `Browser test ${unique}`;
+  await page.goto('http://localhost:5173');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.locator('#firstName').fill('Browser');
+  await page.locator('#lastName').fill('Test');
+  await page.locator('#email').fill(`${unique}@example.test`);
+  await page.locator('#username').fill(username);
+  await page.locator('#password').fill(password);
+  await page.locator('#password-confirm').fill(password);
+  await page.locator('input[type=submit]').click();
+  const address = `${unique}@example.test`;
+  let verificationLink = '';
+  await expect.poll(async () => {
+    const list = await (await page.request.get('http://localhost:8025/api/v1/messages')).json();
+    const message = list.messages.find((item: { To: { Address: string }[] }) => item.To?.some(to => to.Address === address));
+    if (!message) return false;
+    const detail = await (await page.request.get(`http://localhost:8025/api/v1/message/${message.ID}`)).json();
+    verificationLink = detail.Text?.match(/https?:\/\/[^\s]+/g)?.find((url: string) => url.includes('/login-actions/')) || '';
+    return Boolean(verificationLink);
+  }, { timeout: 30_000 }).toBe(true);
+  await page.goto(verificationLink);
+  await expect(page.getByRole('heading', { name: 'Your organizations' })).toBeVisible();
+  await page.getByLabel('Organization name').fill(organization);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await expect(page.getByText(organization)).toBeVisible();
+  await page.getByRole('button', { name: 'Open organization' }).click();
+  await page.getByRole('link', { name: 'Members' }).click();
+  await expect(page.getByRole('heading', { name: `Members of ${organization}` })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: `Members of ${organization}` })).toBeVisible();
+  await page.getByRole('link', { name: 'Files', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: `Members of ${organization}` })).toBeVisible();
+  const recipient = `${randomUUID().replaceAll('-', '')}@example.test`;
+  await page.getByLabel('Email address').fill(recipient);
+  await page.getByRole('button', { name: 'Send invitation' }).click();
+  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  await expect(page.getByText(recipient)).toBeVisible();
+  await page.getByRole('button', { name: 'Revoke' }).click();
+  await expect(page.getByText('Revoked')).toBeVisible();
+  await page.getByRole('button', { name: /^Remove / }).click();
+  await expect(page.getByRole('alert')).toContainText('must retain an owner');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.locator('#username').fill(username);
+  await page.locator('#password').fill(password);
+  await page.locator('#kc-login').click();
+  await expect(page.getByText(organization)).toBeVisible();
+  const invalidToken = await page.request.get('http://localhost:5173/api/organizations', { headers: { Authorization: 'Bearer invalid-token' } });
+  expect(invalidToken.status()).toBe(401);
+});
+
+test('accepts an invitation as the verified recipient', async ({ page, browser }) => {
+  const id=randomUUID().replaceAll('-', '');
+  const password=`A!${randomBytes(18).toString('hex')}z9`;
+  const ownerAddress=`owner${id}@example.test`, recipientAddress=`recipient${id}@example.test`;
+  const org=`Invitation browser ${id}`;
+  await page.goto('http://localhost:5173');
+  await register(page,ownerAddress,`owner${id}`,password);
+  await page.getByLabel('Organization name').fill(org);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await expect(page.getByText(org)).toBeVisible();
+  await page.getByRole('button', { name: 'Open organization' }).click();
+  await page.getByRole('link', { name: 'Members' }).click();
+  await page.getByLabel('Email address').fill(recipientAddress);
+  await page.getByRole('button', { name: 'Send invitation' }).click();
+  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  const link=await emailLink(page,recipientAddress,'#invite=');
+  const context=await browser.newContext();
+  const recipient=await context.newPage();
+  await recipient.goto(link);
+  await register(recipient,recipientAddress,`recipient${id}`,password);
+  await recipient.getByRole('button', { name: 'Accept invitation' }).click();
+  await expect(recipient.getByText('Invitation accepted.')).toBeVisible();
+  await expect(recipient.getByText(org)).toBeVisible();
+  await context.close();
+});
+
+test('uploads, scans, downloads, versions, and deletes a file', async ({ page, browser }) => {
+  const id=randomUUID().replaceAll('-', '');
+  const password=`A!${randomBytes(18).toString('hex')}z9`;
+  const org=`File browser ${id}`, filename=`report-${id}.png`;
+  const cleanPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAC0lEQVR4XmNgQAYAAA4AAdXbrS0AAAAASUVORK5CYII=', 'base64');
+  await page.goto('http://localhost:5173');
+  await register(page,`file${id}@example.test`,`file${id}`,password);
+  await page.getByLabel('Organization name').fill(org);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await expect(page.getByText(org)).toBeVisible();
+  await page.getByRole('button', { name: 'Open organization' }).click();
+  const uploadResponse=page.waitForResponse(response => response.request().method()==='POST' && /\/api\/organizations\/[^/]+\/files$/.test(response.url()));
+  await page.locator('input[type=file]').first().setInputFiles({ name: filename, mimeType: 'image/png', buffer: cleanPng });
+  const uploaded=await uploadResponse;
+  const ownerOrg=uploaded.url().match(/organizations\/([^/]+)\/files/)?.[1];
+  const uploadedFile=(await uploaded.json()).fileId as string;
+  const fileList=page.locator('.file-list');
+  const tree=page.getByRole('navigation', {name:'Folder tree'});
+  expect(ownerOrg).toBeTruthy();
+  await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download version 1' })).toBeVisible({ timeout:60_000 });
+  await expect(tree.getByRole('button', {name:`Show ${filename}`})).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const downloadPromise=page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download version 1' }).click();
+  expect((await downloadPromise).suggestedFilename()).toBe(filename);
+  await tree.getByRole('button', { name: 'New folder' }).click();
+  await expect(tree.getByText('Creating in')).toContainText('Root folder');
+  await tree.getByLabel('Folder name').fill('Projects');
+  await tree.getByRole('button', { name: 'Create folder' }).click();
+  await tree.getByRole('button', { name: 'New folder' }).click();
+  await tree.getByLabel('Folder name').fill('Projects');
+  await tree.getByRole('button', { name: 'Create folder' }).click();
+  await expect(tree.getByRole('alert')).toContainText('already exists');
+  await tree.getByRole('button', { name: 'Cancel' }).click();
+  await page.locator('.drag-handle').dragTo(tree.getByRole('button', {name:'Projects', exact:true}));
+  await expect(page.getByText('File moved.')).toBeVisible();
+  await expect(fileList.getByText(filename,{ exact:true })).toHaveCount(0);
+  await page.getByRole('button', { name: /^Projects Folder/ }).click();
+  await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
+  await expect(tree.getByRole('button', {name:`Show ${filename}`})).toBeVisible();
+  await tree.getByRole('button', {name:`Show ${filename}`}).click();
+  await expect(page.getByLabel('Search files')).toHaveValue(filename);
+  await page.getByLabel('Search files').clear();
+  await expect(page.locator('.file-actions select, .folder-management select')).toHaveCount(0);
+  await fileList.getByRole('button', {name:`Move ${filename}`}).click();
+  await expect(tree.getByRole('button', {name:'Root folder',exact:true})).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(fileList.getByText(filename,{exact:true})).toHaveCount(0);
+  await tree.getByRole('button', {name:'Root folder',exact:true}).click();
+  await expect(fileList.getByText(filename,{exact:true})).toBeVisible();
+  await page.locator('.drag-handle').dragTo(tree.getByRole('button', {name:'Projects',exact:true}));
+  await expect(fileList.getByText(filename,{exact:true})).toHaveCount(0);
+  await tree.getByRole('button', {name:'Projects',exact:true}).click();
+  await expect(fileList.getByText(filename,{exact:true})).toBeVisible();
+  await tree.getByRole('button', { name: 'New folder' }).click();
+  await expect(tree.getByText('Creating in')).toContainText('Projects');
+  await tree.getByLabel('Folder name').fill('Plans');
+  await tree.getByRole('button', { name: 'Create folder' }).click();
+  await expect(tree.getByRole('button', {name:'Plans',exact:true})).toBeVisible();
+  await tree.getByRole('button', {name:'Collapse Projects'}).click();
+  await expect(tree.getByRole('button', {name:'Plans',exact:true})).toHaveCount(0);
+  await tree.getByRole('button', {name:'Expand Projects'}).click();
+  await tree.getByRole('button', {name:'Plans',exact:true}).click();
+  await expect(page.getByText('This folder is empty')).toBeVisible();
+  await expect(tree.getByRole('button', {name:'Plans',exact:true})).toHaveAttribute('aria-current','location');
+  const folderMoveResponse=page.waitForResponse(response => response.request().method()==='PUT' && /\/folders\/[^/]+\/parent$/.test(response.url()));
+  await tree.getByRole('button', {name:'Plans',exact:true}).dragTo(tree.getByRole('button', {name:'Root folder',exact:true}));
+  expect((await folderMoveResponse).status()).toBe(204);
+  await expect(page.getByText('Folder moved.')).toBeVisible();
+  await page.getByRole('button', {name:'Move folder Plans'}).click();
+  await tree.getByRole('button', {name:'Projects',exact:true}).click();
+  await expect(page.getByRole('navigation', {name:'Folder path'}).getByRole('button', {name:'Projects',exact:true})).toBeVisible();
+  await page.getByRole('button', {name:'Move folder Plans'}).click();
+  await tree.getByRole('button', {name:'Root folder',exact:true}).click();
+  await expect(page.getByRole('navigation', {name:'Folder path'}).getByRole('button', {name:'Projects',exact:true})).toHaveCount(0);
+  const observer=await page.context().newPage();
+  await observer.goto(page.url());
+  await observer.getByRole('navigation', {name:'Folder tree'}).getByRole('button', {name:'Plans',exact:true}).click();
+  await expect(observer.getByRole('heading', {name:'Plans',exact:true})).toBeVisible();
+  await page.getByRole('button', {name:'Delete folder', exact:true}).click();
+  await page.getByRole('group', {name:'Confirm deletion of folder Plans'}).getByRole('button', {name:'Delete folder'}).click();
+  await expect(page.getByText('Folder deleted.')).toBeVisible();
+  await expect(observer.getByText('This folder is no longer available. Showing the root folder.')).toBeVisible({timeout:15000});
+  await observer.close();
+  await expect(tree.getByRole('button', {name:'Root folder',exact:true})).toHaveAttribute('aria-current','location');
+  await tree.getByRole('button', {name:'Projects', exact:true}).click();
+  await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
+  await page.getByRole('button', {name:'Delete folder', exact:true}).click();
+  const folderDelete=page.getByRole('group', {name:'Confirm deletion of folder Projects'});
+  await folderDelete.getByRole('button', {name:'Delete folder'}).click();
+  await expect(page.getByRole('alert')).toContainText('not empty');
+  await folderDelete.getByRole('button', {name:'Cancel'}).click();
+  const otherContext=await browser.newContext();
+  const other=await otherContext.newPage();
+  let otherAuthorization='';
+  other.on('request',request => { if(request.url().includes('/api/organizations')) otherAuthorization=request.headers()['authorization'] || otherAuthorization; });
+  await other.goto('http://localhost:5173');
+  await register(other,`other${id}@example.test`,`other${id}`,password);
+  await other.getByLabel('Organization name').fill(`Other ${id}`);
+  await other.getByRole('button', { name: 'Create organization' }).click();
+  await expect(other.getByText(`Other ${id}`)).toBeVisible();
+  expect(otherAuthorization).toMatch(/^Bearer /);
+  const forbidden=await other.request.get(`http://localhost:5173/api/organizations/${ownerOrg}/files/${uploadedFile}`,{headers:{Authorization:otherAuthorization}});
+  expect(forbidden.status()).toBe(404);
+  await otherContext.close();
+  await page.getByLabel('Upload a new version').setInputFiles({ name: filename, mimeType: 'image/png', buffer: cleanPng });
+  await expect(page.getByRole('button', { name: 'Download version 2' })).toBeVisible({ timeout:60_000 });
+  const eicar='X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+  // This is a malformed document fixture, not the official standalone EICAR test file.
+  await page.getByLabel('Upload a new version').setInputFiles({ name: filename, mimeType: 'image/png', buffer: Buffer.from(`%PDF-1.7\n${eicar}\n%%EOF`) });
+  await expect(page.getByText(/Version 3 · rejected/)).toBeVisible({ timeout:60_000 });
+  await expect(page.getByRole('button', { name: 'Download version 3' })).toHaveCount(0);
+  await page.getByRole('button', { name: `Delete ${filename}` }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
+  await page.getByRole('button', { name: `Delete ${filename}` }).click();
+  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(fileList.getByText(filename,{ exact:true })).toHaveCount(0);
+});

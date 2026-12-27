@@ -1,0 +1,27 @@
+{
+  "realm": "filesharing",
+  "enabled": true,
+  "registrationAllowed": true,
+  "verifyEmail": true,
+  "smtpServer": { "host": "mail", "port": "1025", "from": "no-reply@localhost", "auth": "false", "ssl": "false", "starttls": "false" },
+  "clients": [
+    {
+      "clientId": "file-sharing-web",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:5173/*"],
+      "webOrigins": ["http://localhost:5173"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "file-sharing-api", "access.token.claim": "true", "id.token.claim": "false" }
+        }
+      ]
+    }
+  ]
+}

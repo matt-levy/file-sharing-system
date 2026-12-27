@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: file-sharing
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 21MB
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:15432/filesharing}
+    username: ${DB_USERNAME:filesharing}
+    password: ${DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+app:
+  scanner:
+    host: ${MALWARE_SCANNER_HOST:localhost}
+    port: ${MALWARE_SCANNER_PORT:3310}
+    max-signature-age-hours: ${SCANNER_MAX_SIGNATURE_AGE_HOURS:168}
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:}
+    region: ${AWS_REGION:us-east-1}
+    bucket: ${STORAGE_BUCKET:filesharing-private}
+  invitation:
+    frontend-url: ${INVITATION_FRONTEND_URL:http://localhost:5173}
+    from: ${INVITATION_FROM:no-reply@localhost}
+  security:
+    issuer: ${OIDC_ISSUER:http://localhost:8180/realms/filesharing}
+    jwk-set-uri: ${OIDC_JWK_SET_URI:http://localhost:8180/realms/filesharing/protocol/openid-connect/certs}
+    audience: ${OIDC_AUDIENCE:file-sharing-api}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
