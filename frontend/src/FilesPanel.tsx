@@ -7,8 +7,16 @@ import { StatusBadge } from './StatusBadge';
 import { allowItemDrop, beginItemDrag, readItemDrop, type ExplorerItem } from './explorerDrag';
 
 type FileEntry = { id: string; name: string; createdAt: string };
-type Version = { id: string; versionNumber: number; size: number; mediaType: string; status: string; createdAt: string };
+type Version = { id: string; versionNumber: number; size: number; mediaType: string; status: string; createdAt: string; processingReason: string | null; retryable: boolean };
+type Quota = { usedBytes: number; quotaBytes: number };
 type Props = { organizationId: string; getToken: () => Promise<string> };
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
 
 export function FilesPanel({ organizationId, getToken }: Props) {
   const [files, setFiles] = useState<FileEntry[]>([]);
@@ -20,6 +28,10 @@ export function FilesPanel({ organizationId, getToken }: Props) {
   const [folderError, setFolderError] = useState('');
   const [versions, setVersions] = useState<Record<string, Version[]>>({});
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('newest');
+  const [quota, setQuota] = useState<Quota | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -43,12 +55,14 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     const request = ++loadSequence.current;
     try {
       const token=await getToken();
-      const [response,folderResponse]=await Promise.all([
-        fetch(`${base}?limit=20&offset=${offset}&search=${encodeURIComponent(search)}&folder=${currentFolder || 'root'}`,{ headers: { Authorization: `Bearer ${token}` } }),
+      const [response,folderResponse,quotaResponse]=await Promise.all([
+        fetch(`${base}?limit=20&offset=${offset}&search=${encodeURIComponent(search)}&folder=${currentFolder || 'root'}&sort=${sort}`,{ headers: { Authorization: `Bearer ${token}` } }),
         fetch(`/api/organizations/${organizationId}/folders`,{ headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${base}/quota`,{ headers: { Authorization: `Bearer ${token}` } }),
       ]);
-      if (!folderResponse.ok) throw new Error();
+      if (!folderResponse.ok || !quotaResponse.ok) throw new Error();
       const folderEntries: Folder[]=await folderResponse.json();
+      const quotaData: Quota=await quotaResponse.json();
       if (response.status===404 && currentFolder && !folderEntries.some(folder => folder.id===currentFolder)) {
         if (request === loadSequence.current) {
           setFolders(folderEntries); setCurrentFolder(null); setOffset(0); setSearch('');
@@ -63,10 +77,10 @@ export function FilesPanel({ organizationId, getToken }: Props) {
         if (!result.ok) throw new Error();
         return [file.id, await result.json() as Version[]] as const;
       }));
-      if (request === loadSequence.current) { setFiles(entries); setFolders(folderEntries); setVersions(Object.fromEntries(versionLists)); }
+      if (request === loadSequence.current) { setFiles(entries); setFolders(folderEntries); setQuota(quotaData); setVersions(Object.fromEntries(versionLists)); }
     } catch { if (request === loadSequence.current) setError('Unable to load files.'); }
     finally { if (request === loadSequence.current) setLoading(false); }
-  },[base,getToken,offset,search,currentFolder,organizationId]);
+  },[base,getToken,offset,search,currentFolder,organizationId,sort]);
   useEffect(() => { setLoading(true); void load(); const timer=window.setInterval(() => void load(),5000); return () => window.clearInterval(timer); },[load]);
 
   async function upload(file: File, fileId?: string) {
@@ -96,6 +110,14 @@ export function FilesPanel({ organizationId, getToken }: Props) {
       const url=URL.createObjectURL(await response.blob());
       const link=document.createElement('a'); link.href=url; link.download=file.name; link.click(); URL.revokeObjectURL(url);
     } catch { setError('Unable to download this file.'); }
+  }
+  async function retryProcessing(file: FileEntry, version: Version) {
+    setError(''); setNotice('');
+    try {
+      const response=await fetch(`${base}/${file.id}/versions/${version.id}/retry`,{method:'POST',headers:{Authorization:`Bearer ${await getToken()}`}});
+      if (!response.ok) throw new Error();
+      setNotice('Processing queued.'); await load();
+    } catch { setError('Unable to retry processing.'); }
   }
   async function remove(file: FileEntry) {
     setError('');
@@ -149,6 +171,18 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     } catch { setError('Unable to delete the folder. Check your permissions and try again.'); }
     finally { setFolderActionBusy(false); }
   }
+  async function renameFolder(event: FormEvent) {
+    event.preventDefault();
+    if (!current || folderActionBusy) return;
+    setError(''); setNotice(''); setFolderActionBusy(true);
+    try {
+      const response=await fetch(`/api/organizations/${organizationId}/folders/${current.id}/name`,{method:'PUT',headers:{ Authorization:`Bearer ${await getToken()}`, 'Content-Type':'application/json' },body:JSON.stringify({name:renameValue})});
+      if (response.status===409) { setError('A folder with this name already exists here.'); return; }
+      if (!response.ok) throw new Error();
+      setRenaming(false); setNotice('Folder renamed.'); await load();
+    } catch { setError('Unable to rename the folder. Check its name and your permissions.'); }
+    finally { setFolderActionBusy(false); }
+  }
   function moveItem(item: ExplorerItem, destination: string | null) {
     if (folderActionBusy) return;
     setMoving(null);
@@ -165,7 +199,7 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     if (event.defaultPrevented) setDropTarget(destination);
   }
   function cancelFolderCreation() { setCreatingFolder(false); setNewFolder(''); setFolderError(''); }
-  function enterFolder(folderId: string | null) { if (savingFolder || folderActionBusy) return; cancelFolderCreation(); setConfirmFolderDelete(false); setCurrentFolder(folderId); setOffset(0); setSearch(''); }
+  function enterFolder(folderId: string | null) { if (savingFolder || folderActionBusy) return; cancelFolderCreation(); setRenaming(false); setConfirmFolderDelete(false); setCurrentFolder(folderId); setOffset(0); setSearch(''); }
   function startMove(item: {kind:'file' | 'folder'; id:string; name:string}) {
     moveTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelFolderCreation(); setError(''); setNotice(''); setMoving(item);
@@ -190,15 +224,17 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     <nav className="breadcrumbs" aria-label="Folder path"><button className="breadcrumb" onClick={() => enterFolder(null)}>Root folder</button>{breadcrumbs.map(folder => <span key={folder.id}><span aria-hidden="true"> / </span><button className="breadcrumb" aria-current={folder.id===currentFolder ? 'location' : undefined} onClick={() => enterFolder(folder.id)}>{folder.name}</button></span>)}</nav>
     {busy && <p role="status">Uploading: <progress value={progress} max={100}>{progress}%</progress> {progress}%</p>}
     {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    <div className="file-toolbar"><div><h3>{current ? current.name : 'Root folder'}</h3></div><div className="actions"><div className="search-field"><label htmlFor="file-search" className="visually-hidden">Search files</label><Icon name="search" /><input id="file-search" placeholder="Search folder" value={search} onChange={event => { setSearch(event.target.value); setOffset(0); }} /></div></div></div>
-    {current && <div className="folder-management"><button className="secondary" aria-label={`Move folder ${current.name}`} disabled={folderActionBusy} onClick={() => startMove({kind:'folder',id:current.id,name:current.name})}><Icon name="folder" /> Move</button><button className="text-danger" disabled={folderActionBusy} onClick={() => setConfirmFolderDelete(true)}><Icon name="trash" /> Delete folder</button></div>}
+    <div className="file-toolbar"><div><h3>{current ? current.name : 'Root folder'}</h3></div><div className="actions"><div className="search-field"><label htmlFor="file-search" className="visually-hidden">Search files</label><Icon name="search" /><input id="file-search" placeholder="Search folder" value={search} onChange={event => { setSearch(event.target.value); setOffset(0); }} /></div><label className="sort-control">Sort files<select aria-label="Sort files" value={sort} onChange={event => { setSort(event.target.value); setOffset(0); }}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="name">Name</option></select></label></div></div>
+    {quota && <p className="quota-note">Storage: {formatSize(quota.usedBytes)} of {formatSize(quota.quotaBytes)} used, including versions and pending cleanup.</p>}
+    {current && <div className="folder-management"><button className="secondary" aria-label={`Rename folder ${current.name}`} disabled={folderActionBusy} onClick={() => { cancelFolderCreation(); setRenameValue(current.name); setRenaming(true); }}>Rename</button><button className="secondary" aria-label={`Move folder ${current.name}`} disabled={folderActionBusy} onClick={() => startMove({kind:'folder',id:current.id,name:current.name})}><Icon name="folder" /> Move</button><button className="text-danger" disabled={folderActionBusy} onClick={() => setConfirmFolderDelete(true)}><Icon name="trash" /> Delete folder</button></div>}
+    {current && renaming && <form className="rename-folder" onSubmit={renameFolder}><label htmlFor="rename-folder">Folder name</label><div className="actions"><input id="rename-folder" autoFocus required maxLength={200} value={renameValue} onChange={event => setRenameValue(event.target.value)} /><button disabled={folderActionBusy}>Save name</button><button type="button" className="secondary" disabled={folderActionBusy} onClick={() => setRenaming(false)}>Cancel</button></div></form>}
     {current && confirmFolderDelete && <div className="delete-confirm" role="group" aria-label={`Confirm deletion of folder ${current.name}`}><p>Delete “{current.name}”? Only empty folders can be deleted.</p><div className="actions"><button className="danger" disabled={folderActionBusy} onClick={() => void deleteFolder(current)}>Delete folder</button><button className="secondary" disabled={folderActionBusy} onClick={() => setConfirmFolderDelete(false)}>Cancel</button></div></div>}
     <div className="dropzone" onDragOver={event => event.preventDefault()} onDrop={dropped}><span className="upload-icon"><Icon name="upload" /></span><div><strong>Upload to {current ? current.name : 'Root folder'}</strong><p>Drag a file here, or browse.</p><p className="upload-hint">PDF or PNG · 20 MiB max · scanned before download</p></div><button type="button" className="secondary" aria-label="Choose file" disabled={busy} onClick={() => selector.current?.click()}><Icon name="upload" /> Browse</button><input ref={selector} type="file" hidden accept="image/png,application/pdf" onChange={event => chosen(event)} /></div>
     <p className="format-note">PDFs: no links, forms, or encryption. PNGs: non-interlaced RGB or RGBA.</p>
     {folders.filter(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase()))).length > 0 && <ul className="folder-list" aria-label="Folders">{folders.filter(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase()))).map(folder => <li key={folder.id}><button className={`folder-card${dropTarget === folder.id ? ' is-drop-target' : ''}`} draggable onDragStart={event => beginItemDrag(event,{kind:'folder',id:folder.id,organizationId})} onDragOver={event => dragOverFolder(event,folder.id)} onDragLeave={() => setDropTarget(null)} onDrop={event => dropOnFolder(event,folder.id)} onClick={() => enterFolder(folder.id)}><span className="heading-icon"><Icon name="folder" /></span><span><strong>{folder.name}</strong><small>Folder</small></span><Icon name="arrow" /></button></li>)}</ul>}
     {loading && <p role="status">Loading files…</p>}{!loading && files.length===0 && !folders.some(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase()))) && <div className="empty-state"><span className="empty-icon"><Icon name="folder" /></span><strong>{search ? 'No matching files' : 'This folder is empty'}</strong><p>{search ? 'Try a different search term.' : 'Upload a file or create a folder to get started.'}</p></div>}
     <ul className="file-list">{files.map(file => <li key={file.id}><div className="file-title"><span className="drag-handle" draggable title="Drag to a folder" aria-hidden="true" onDragStart={event => beginItemDrag(event,{kind:'file',id:file.id,organizationId})}><Icon name="grip" /></span><span className="file-icon"><Icon name="file" /></span><div><strong>{file.name}</strong><p>Added {new Date(file.createdAt).toLocaleString()}</p></div></div>
-      <div className="versions-heading">VERSIONS</div><ul className="version-list">{(versions[file.id] || []).map(version => <li key={version.id}><div className="version-main"><StatusBadge status={version.status}>Version {version.versionNumber} · {version.status.toLowerCase().replaceAll('_',' ')}</StatusBadge><span className="file-size">{version.size.toLocaleString()} bytes</span></div>{version.status==='REJECTED' && <p className="version-help">Validation or scanning failed. PDFs with links or forms aren’t supported; rejection doesn’t necessarily mean malware.</p>}{version.status==='FAILED' && <p className="version-help">Processing failed. Try uploading again.</p>}{version.status==='AVAILABLE' && <div className="version-actions"><button className="secondary" aria-label={`Download version ${version.versionNumber}`} onClick={() => void download(file,version)}><Icon name="download" /> Download</button>{import.meta.env.VITE_ENABLE_SHARING === 'true' && <button className="secondary" aria-label={`Share version ${version.versionNumber}`} onClick={() => setShareTarget({fileId:file.id,versionId:version.id,name:file.name})}><Icon name="share" /> Share</button>}</div>}</li>)}</ul>
+      <div className="versions-heading">VERSIONS</div><ul className="version-list">{(versions[file.id] || []).map(version => <li key={version.id}><div className="version-main"><StatusBadge status={version.status}>Version {version.versionNumber} · {version.status.toLowerCase().replaceAll('_',' ')}</StatusBadge><span className="file-size">{version.size.toLocaleString()} bytes</span></div>{version.status==='REJECTED' && <p className="version-help">{version.processingReason==='MALWARE_DETECTED' ? 'The malware scanner flagged this version. It cannot be downloaded.' : version.processingReason==='UNSUPPORTED_CONTENT' ? 'This file could not be validated. Check the supported formats and PDF restrictions.' : 'This version did not pass validation or scanning.'}</p>}{version.status==='FAILED' && <><p className="version-help">Processing failed. {version.retryable ? 'Try processing again.' : 'Upload a new version.'}</p>{version.retryable && <button className="secondary" onClick={() => void retryProcessing(file,version)}>Retry processing</button>}</>}{version.status==='UPLOADED' && version.processingReason==='PROCESSING_ERROR' && <p className="version-help">Processing was interrupted. A retry is scheduled.</p>}{version.status==='AVAILABLE' && <div className="version-actions"><button className="secondary" aria-label={`Download version ${version.versionNumber}`} onClick={() => void download(file,version)}><Icon name="download" /> Download</button>{import.meta.env.VITE_ENABLE_SHARING === 'true' && <button className="secondary" aria-label={`Share version ${version.versionNumber}`} onClick={() => setShareTarget({fileId:file.id,versionId:version.id,name:file.name})}><Icon name="share" /> Share</button>}</div>}</li>)}</ul>
       <div className="file-actions"><label className="version-upload"><Icon name="upload" /> New version<input type="file" aria-label="Upload a new version" accept="image/png,application/pdf" disabled={busy} onChange={event => chosen(event,file.id)} /></label><button className="secondary" aria-label={`Move ${file.name}`} disabled={folderActionBusy} onClick={() => startMove({kind:'file',id:file.id,name:file.name})}><Icon name="folder" /> Move</button>
       <button className="text-danger" aria-label={`Delete ${file.name}`} onClick={() => setConfirmDelete(file)}><Icon name="trash" /> Delete</button></div>
       {confirmDelete?.id===file.id && <div className="delete-confirm" role="group" aria-label={`Confirm deletion of ${file.name}`}><p>Delete this file and all versions? This cannot be undone.</p><div className="actions"><button className="danger" aria-label="Confirm deletion" onClick={() => void remove(file)}><Icon name="trash" /> Delete</button><button className="secondary" onClick={() => setConfirmDelete(null)}>Cancel</button></div></div>}</li>)}</ul>

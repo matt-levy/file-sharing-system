@@ -2,6 +2,8 @@ package com.example.filesharing.organization;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
+import com.example.filesharing.platform.mail.InvitationDeliveryWorker;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,8 +25,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.ArgumentMatchers.any;
 
-@SpringBootTest(properties = "management.health.mail.enabled=false")
+@SpringBootTest(properties = {"management.health.mail.enabled=false", "app.invitation.delivery-initial-delay-ms=3600000"})
 @AutoConfigureMockMvc
 @EnabledIfEnvironmentVariable(named = "RUN_POSTGRES_TESTS", matches = "true")
 class OrganizationPostgresTest {
@@ -34,8 +39,12 @@ class OrganizationPostgresTest {
     ObjectMapper mapper;
     @Autowired
     JdbcTemplate db;
+    @Autowired InvitationDeliveryWorker deliveryWorker;
     @MockitoBean
     JavaMailSender mail;
+
+    @BeforeEach
+    void isolateDeliveryQueue() { db.update("UPDATE invitation_delivery SET next_attempt_at=now()+interval '1 day' WHERE status='PENDING'"); }
 
     @Test
     void otherIdentityCannotReadCreatedOrganization() throws Exception {
@@ -141,6 +150,7 @@ class OrganizationPostgresTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"guest@example.test\",\"role\":\"MEMBER\"}"))
                 .andExpect(status().isCreated());
+        deliveryWorker.processNext();
         ArgumentCaptor<SimpleMailMessage> sent = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail).send(sent.capture());
         String text = sent.getValue().getText();
@@ -180,12 +190,14 @@ class OrganizationPostgresTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"guest@example.test\",\"role\":\"MEMBER\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        deliveryWorker.processNext();
         String expired = mvc
                 .perform(post("/api/organizations/" + org + "/invitations")
                         .with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"guest@example.test\",\"role\":\"MEMBER\"}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        deliveryWorker.processNext();
         String revokedId = mapper.readTree(revoked).get("id").asText();
         UUID expiredId = UUID.fromString(mapper.readTree(expired).get("id").asText());
         mvc.perform(delete("/api/organizations/" + org + "/invitations/" + revokedId)
@@ -205,5 +217,70 @@ class OrganizationPostgresTest {
                     .content(mapper.writeValueAsString(java.util.Map.of("token", token))))
                     .andExpect(status().isNotFound());
         }
+    }
+
+    @Test
+    void deliveryRetriesAfterMailFailureAndRecoversExpiredLease() throws Exception {
+        String issuer="https://identity.example.test", owner=UUID.randomUUID().toString();
+        String response=mvc.perform(post("/api/organizations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Delivery Test\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String org=mapper.readTree(response).get("id").asText();
+        String invitation=mvc.perform(post("/api/organizations/"+org+"/invitations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"delivery@example.test\",\"role\":\"MEMBER\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID id=UUID.fromString(mapper.readTree(invitation).get("id").asText());
+        assertThat(mapper.readTree(invitation).get("deliveryStatus").asText()).isEqualTo("PENDING");
+        doThrow(new org.springframework.mail.MailSendException("unavailable")).doNothing().when(mail).send(any(SimpleMailMessage.class));
+        deliveryWorker.processNext();
+        assertThat(db.queryForObject("SELECT status FROM invitation_delivery WHERE invitation_id=?",String.class,id)).isEqualTo("PENDING");
+        byte[] firstHash=db.queryForObject("SELECT token_hash FROM membership_invitation WHERE id=?",byte[].class,id);
+        db.update("UPDATE invitation_delivery SET status='SENDING',lease_id=?,lease_expires_at=now()-interval '1 second' WHERE invitation_id=?",UUID.randomUUID(),id);
+        deliveryWorker.processNext();
+        assertThat(db.queryForObject("SELECT status FROM invitation_delivery WHERE invitation_id=?",String.class,id)).isEqualTo("SENT");
+        assertThat(db.queryForObject("SELECT token_hash FROM membership_invitation WHERE id=?",byte[].class,id)).isNotEqualTo(firstHash);
+        verify(mail,times(2)).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    void revokedQueuedInvitationIsNotDelivered() throws Exception {
+        String issuer="https://identity.example.test", owner=UUID.randomUUID().toString();
+        String response=mvc.perform(post("/api/organizations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Revoked delivery\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String org=mapper.readTree(response).get("id").asText();
+        String invitation=mvc.perform(post("/api/organizations/"+org+"/invitations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"delivery@example.test\",\"role\":\"MEMBER\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID id=UUID.fromString(mapper.readTree(invitation).get("id").asText());
+        mvc.perform(delete("/api/organizations/"+org+"/invitations/"+id).with(jwt().jwt(t -> t.issuer(issuer).subject(owner))))
+                .andExpect(status().isNoContent());
+        deliveryWorker.processNext();
+        assertThat(db.queryForObject("SELECT status FROM invitation_delivery WHERE invitation_id=?",String.class,id)).isEqualTo("CANCELLED");
+        verify(mail,times(0)).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    void exhaustedDeliveryCanBeRetriedOnlyByAuthorizedManager() throws Exception {
+        String issuer="https://identity.example.test", owner=UUID.randomUUID().toString(), outsider=UUID.randomUUID().toString();
+        String response=mvc.perform(post("/api/organizations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Retry Test\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String org=mapper.readTree(response).get("id").asText();
+        String invitation=mvc.perform(post("/api/organizations/"+org+"/invitations").with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"retry@example.test\",\"role\":\"MEMBER\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID id=UUID.fromString(mapper.readTree(invitation).get("id").asText());
+        doThrow(new org.springframework.mail.MailSendException("unavailable")).when(mail).send(any(SimpleMailMessage.class));
+        for (int attempt=0;attempt<5;attempt++) {
+            db.update("UPDATE invitation_delivery SET next_attempt_at=now() WHERE invitation_id=?",id);
+            deliveryWorker.processNext();
+        }
+        assertThat(db.queryForObject("SELECT status FROM invitation_delivery WHERE invitation_id=?",String.class,id)).isEqualTo("FAILED");
+        String path="/api/organizations/"+org+"/invitations/"+id+"/retry";
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer(issuer).subject(outsider)))).andExpect(status().isNotFound());
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer(issuer).subject(owner)))).andExpect(status().isNoContent());
+        assertThat(db.queryForObject("SELECT status FROM invitation_delivery WHERE invitation_id=?",String.class,id)).isEqualTo("PENDING");
+        assertThat(db.queryForObject("SELECT attempts FROM invitation_delivery WHERE invitation_id=?",Integer.class,id)).isZero();
     }
 }

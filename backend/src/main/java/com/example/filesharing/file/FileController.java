@@ -79,14 +79,17 @@ class FileController {
             @RequestParam(defaultValue = "") @Size(max = 100) String search,
             @RequestParam(defaultValue = "25") @Min(1) @Max(100) int limit,
             @RequestParam(defaultValue = "0") @Min(0) int offset,
-            @RequestParam(required = false) String folder) {
+            @RequestParam(required = false) String folder, @RequestParam(defaultValue = "newest") String sort) {
         UUID folderId = null;
         if (folder != null && !folder.equals("root")) {
             try { folderId = UUID.fromString(folder); }
             catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
         }
-        return files.list(jwt, org, search, limit, offset, folder != null, folderId);
+        return files.list(jwt, org, search, limit, offset, folder != null, folderId, sort);
     }
+
+    @GetMapping("/quota")
+    FileRepository.QuotaView quota(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org) { return files.quota(jwt, org); }
 
     record MoveFile(UUID folderId) { }
 
@@ -106,6 +109,13 @@ class FileController {
     List<FileRepository.VersionView> versions(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
             @PathVariable UUID fileId) {
         return files.versions(jwt, org, fileId);
+    }
+
+    @PostMapping("/{fileId}/versions/{versionId}/retry")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    void retryProcessing(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
+            @PathVariable UUID fileId, @PathVariable UUID versionId) {
+        files.retryProcessing(jwt, org, fileId, versionId);
     }
 
     @GetMapping("/{fileId}/versions/{versionId}/download")

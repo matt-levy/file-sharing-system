@@ -20,7 +20,7 @@ if (shareMatch) {
 const initialization = identity.init({ onLoad: 'check-sso', pkceMethod: 'S256', checkLoginIframe: false });
 type Organization = { id: string; name: string; role: string };
 type Member = { userId: string; role: 'OWNER' | 'ADMINISTRATOR' | 'MEMBER'; displayName: string | null; email: string | null };
-type Invitation = { id: string; email: string; role: Member['role']; expiresAt: string; revokedAt: string | null; acceptedAt: string | null };
+type Invitation = { id: string; email: string; role: Member['role']; expiresAt: string; revokedAt: string | null; acceptedAt: string | null; deliveryStatus: string };
 
 async function request(path: string, options: RequestInit = {}) {
   await identity.updateToken(30);
@@ -114,12 +114,19 @@ function App() {
   // Organization data is reloaded on sign-in and changes; navigation selects from that authorized list.
   }, [organizationId, activeTab, organizations]);
 
+  useEffect(() => {
+    if (!selected || activeTab !== 'members' || !['OWNER','ADMINISTRATOR'].includes(selected.role)) return;
+    let active = true;
+    const timer = window.setInterval(() => { void request(`/api/organizations/${selected.id}/invitations`).then(data => { if (active) setInvitations(data); }).catch(() => {}); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selected, activeTab]);
+
   async function invite(event: FormEvent) {
     event.preventDefault(); if (!selected) return;
     setMemberLoading(true); setError(''); setNotice('');
     try {
       await request(`/api/organizations/${selected.id}/invitations`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: inviteEmail, role: selected.role === 'OWNER' ? inviteRole : 'MEMBER' }) });
-      setInviteEmail(''); await openMembers(selected); setNotice('Invitation sent.');
+      setInviteEmail(''); await openMembers(selected); setNotice('Invitation queued for delivery.');
     } catch { setError('Unable to send the invitation.'); }
     finally { setMemberLoading(false); }
   }
@@ -128,6 +135,12 @@ function App() {
     if (!selected) return;
     try { await request(`/api/organizations/${selected.id}/invitations/${invitation.id}`, { method: 'DELETE' }); await openMembers(selected); }
     catch { setError('Unable to revoke the invitation.'); }
+  }
+
+  async function retryInvitation(invitation: Invitation) {
+    if (!selected) return;
+    try { await request(`/api/organizations/${selected.id}/invitations/${invitation.id}/retry`, {method:'POST'}); await openMembers(selected); setNotice('Delivery retry queued.'); }
+    catch { setError('Unable to retry delivery.'); }
   }
 
   async function acceptInvitation() {
@@ -190,7 +203,7 @@ function App() {
           {(selected.role === 'OWNER' || (selected.role === 'ADMINISTRATOR' && member.role === 'MEMBER')) && <button className="secondary" disabled={memberLoading} onClick={() => void updateMember(member, null)} aria-label={`Remove ${member.displayName || member.email || 'member'}`}>Remove</button>}
         </span></li>)}</ul>
         {selected.role === 'OWNER' && <p className="helper-note"><Icon name="shield" /> Each organization needs at least one owner. Add another owner before changing the last owner’s role.</p>}
-        {(selected.role === 'OWNER' || selected.role === 'ADMINISTRATOR') && <div className="invitation-panel"><h3>Invitations</h3><p>Invite someone by email.</p><form onSubmit={invite}><label htmlFor="invite-email">Email address</label><div className="actions"><input id="invite-email" type="email" maxLength={254} required placeholder="name@company.com" value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} />{selected.role === 'OWNER' && <select aria-label="Invitation role" value={inviteRole} onChange={event => setInviteRole(event.target.value as 'MEMBER' | 'ADMINISTRATOR')}><option value="MEMBER">Member</option><option value="ADMINISTRATOR">Administrator</option></select>}<button aria-label="Send invitation" disabled={memberLoading}><Icon name="send" /> Send</button></div></form><ul className="organizations invitation-list">{invitations.map(invitation => <li key={invitation.id}><span>{invitation.email}</span><span className="row-actions">{invitation.acceptedAt ? 'Accepted' : invitation.revokedAt ? 'Revoked' : new Date(invitation.expiresAt).getTime() <= Date.now() ? 'Expired' : 'Pending'} {!invitation.acceptedAt && !invitation.revokedAt && <button className="secondary" onClick={() => void revokeInvitation(invitation)}>Revoke</button>}</span></li>)}</ul></div>}
+        {(selected.role === 'OWNER' || selected.role === 'ADMINISTRATOR') && <div className="invitation-panel"><h3>Invitations</h3><p>Invite someone by email.</p><form onSubmit={invite}><label htmlFor="invite-email">Email address</label><div className="actions"><input id="invite-email" type="email" maxLength={254} required placeholder="name@company.com" value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} />{selected.role === 'OWNER' && <select aria-label="Invitation role" value={inviteRole} onChange={event => setInviteRole(event.target.value as 'MEMBER' | 'ADMINISTRATOR')}><option value="MEMBER">Member</option><option value="ADMINISTRATOR">Administrator</option></select>}<button aria-label="Send invitation" disabled={memberLoading}><Icon name="send" /> Send</button></div></form><ul className="organizations invitation-list">{invitations.map(invitation => <li key={invitation.id}><span>{invitation.email}</span><span className="row-actions">{invitation.acceptedAt ? 'Accepted' : invitation.revokedAt ? 'Revoked' : new Date(invitation.expiresAt).getTime() <= Date.now() ? 'Expired' : invitation.deliveryStatus==='FAILED' ? 'Delivery failed' : invitation.deliveryStatus==='PENDING' || invitation.deliveryStatus==='SENDING' ? 'Sending' : 'Pending'} {!invitation.acceptedAt && !invitation.revokedAt && new Date(invitation.expiresAt).getTime()>Date.now() && invitation.deliveryStatus==='FAILED' && <button className="secondary" onClick={() => void retryInvitation(invitation)}>Retry delivery</button>} {!invitation.acceptedAt && !invitation.revokedAt && <button className="secondary" onClick={() => void revokeInvitation(invitation)}>Revoke</button>}</span></li>)}</ul></div>}
       </section>}
       {selected && activeTab === 'files' && import.meta.env.VITE_ENABLE_EXPERIMENTAL_FILES === 'true' && <FilesPanel key={selected.id} organizationId={selected.id} getToken={accessToken} />}
     </main></div>;

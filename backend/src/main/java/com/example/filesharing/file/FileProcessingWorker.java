@@ -9,6 +9,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Claims work with a lease and publishes results only if it still owns that
@@ -17,6 +20,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 @Component
 @ConditionalOnProperty(name = "app.files.worker-enabled", havingValue = "true")
 class FileProcessingWorker {
+    private static final Logger log = LoggerFactory.getLogger(FileProcessingWorker.class);
+    private final AtomicLong lastReadinessWarning = new AtomicLong();
     private final JdbcTemplate db;
     private final ObjectStorage storage;
     private final MalwareScanner scanner;
@@ -42,7 +47,12 @@ class FileProcessingWorker {
         db.update(
                 "UPDATE file_version SET scan_status='FAILED', lease_id=NULL, lease_expires_at=NULL, updated_at=now() WHERE scan_status='SCANNING' AND lease_expires_at<now() AND scan_attempts>=3");
         try { scanner.assertReady(); }
-        catch (Exception unavailable) { return; }
+        catch (Exception unavailable) {
+            long now = System.currentTimeMillis(), last = lastReadinessWarning.get();
+            if (now - last >= 60000 && lastReadinessWarning.compareAndSet(last, now))
+                log.warn("File processing paused: malware scanner is unavailable or its signatures are not ready");
+            return;
+        }
         UUID lease = UUID.randomUUID();
         var work = db.query(
                 """
@@ -78,7 +88,7 @@ class FileProcessingWorker {
                 type = validator.validate(stream, item.size());
             }
             if (type == null) {
-                finish(item, "REJECTED", null);
+                finish(item, "REJECTED", null, "UNSUPPORTED_CONTENT");
                 return;
             }
             MalwareScanner.Result result;
@@ -87,18 +97,20 @@ class FileProcessingWorker {
                 result = scanner.scan(stream, item.size());
             }
             scanner.assertReady();
-            finish(item, result == MalwareScanner.Result.CLEAN ? "AVAILABLE" : "REJECTED", type);
+            finish(item, result == MalwareScanner.Result.CLEAN ? "AVAILABLE" : "REJECTED", type,
+                    result == MalwareScanner.Result.CLEAN ? null : "MALWARE_DETECTED");
         } catch (Exception error) {
+            log.warn("File processing failed; a retry will be scheduled if attempts remain");
             db.update(
-                    "UPDATE file_version SET scan_status=CASE WHEN scan_attempts>=3 THEN 'FAILED' ELSE 'UPLOADED' END, lease_id=NULL, lease_expires_at=NULL, next_attempt_at=now()+interval '30 seconds', updated_at=now() WHERE id=? AND lease_id=? AND scan_status='SCANNING'",
+                    "UPDATE file_version SET scan_status=CASE WHEN scan_attempts>=3 THEN 'FAILED' ELSE 'UPLOADED' END, processing_reason='PROCESSING_ERROR', lease_id=NULL, lease_expires_at=NULL, next_attempt_at=now()+interval '30 seconds', updated_at=now() WHERE id=? AND lease_id=? AND scan_status='SCANNING'",
                     item.id(), item.lease());
         }
     }
 
-    private void finish(Work item, String status, String type) {
+    private void finish(Work item, String status, String type, String reason) {
         db.update(
-                "UPDATE file_version v SET scan_status=?, media_type=COALESCE(?,media_type), lease_id=NULL, lease_expires_at=NULL, updated_at=now() WHERE v.id=? AND v.lease_id=? AND v.lease_expires_at>now() AND v.scan_status='SCANNING' AND EXISTS (SELECT 1 FROM stored_file f WHERE f.id=v.file_id AND f.organization_id=v.organization_id AND f.deleted_at IS NULL)",
-                status, type, item.id(), item.lease());
+                "UPDATE file_version v SET scan_status=?, media_type=COALESCE(?,media_type), processing_reason=?, lease_id=NULL, lease_expires_at=NULL, updated_at=now() WHERE v.id=? AND v.lease_id=? AND v.lease_expires_at>now() AND v.scan_status='SCANNING' AND EXISTS (SELECT 1 FROM stored_file f WHERE f.id=v.file_id AND f.organization_id=v.organization_id AND f.deleted_at IS NULL)",
+                status, type, reason, item.id(), item.lease());
     }
 
 }

@@ -23,8 +23,10 @@ class FileRepository {
     record FolderView(UUID id, UUID parentId, String name) { }
 
     record VersionView(UUID id, int versionNumber, long size, String mediaType, String status,
-            java.time.Instant createdAt) {
+            java.time.Instant createdAt, String processingReason, boolean retryable) {
     }
+
+    record QuotaView(long usedBytes, long quotaBytes) { }
 
     record Reserved(UUID fileId, UUID versionId, String key, int versionNumber) {
     }
@@ -108,13 +110,26 @@ class FileRepository {
     }
 
     @Transactional(readOnly = true)
-    List<FileView> list(Jwt jwt, UUID org, String search, int limit, int offset, boolean filterFolder, UUID folder) {
+    List<FileView> list(Jwt jwt, UUID org, String search, int limit, int offset, boolean filterFolder, UUID folder, String sort) {
         authorize(jwt, org, "FILE_READ");
         if (folder != null) requireFolder(org, folder);
+        String order = switch (sort) {
+            case "newest" -> "created_at DESC,id";
+            case "oldest" -> "created_at ASC,id";
+            case "name" -> "lower(name),id";
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid sort order");
+        };
         return db.query(
-                "SELECT id,name,created_at,folder_id FROM stored_file WHERE organization_id=? AND deleted_at IS NULL AND (?='' OR position(lower(?) in lower(name))>0) AND (NOT ? OR folder_id IS NOT DISTINCT FROM ?::uuid) ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
+                "SELECT id,name,created_at,folder_id FROM stored_file WHERE organization_id=? AND deleted_at IS NULL AND (?='' OR position(lower(?) in lower(name))>0) AND (NOT ? OR folder_id IS NOT DISTINCT FROM ?::uuid) ORDER BY " + order + " LIMIT ? OFFSET ?",
                 (rs, n) -> new FileView(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(), rs.getObject(4, UUID.class)),
                 org, search, search, filterFolder, folder, limit, offset);
+    }
+
+    @Transactional(readOnly = true)
+    QuotaView quota(Jwt jwt, UUID org) {
+        authorize(jwt, org, "FILE_READ");
+        return db.queryForObject("SELECT o.storage_quota_bytes, COALESCE((SELECT sum(v.size_bytes) FROM file_version v WHERE v.organization_id=o.id AND v.purged_at IS NULL),0) FROM organization o WHERE o.id=?",
+                (rs,n) -> new QuotaView(rs.getLong(2),rs.getLong(1)),org);
     }
 
     @Transactional(readOnly = true)
@@ -143,9 +158,7 @@ class FileRepository {
         lock(org);
         UUID actor = authorize(jwt, org, "FILE_WRITE");
         if (parent != null) requireFolder(org, parent);
-        String normalized = name.trim();
-        if (normalized.isEmpty() || normalized.length()>200 || normalized.chars().anyMatch(c -> Character.isISOControl(c) || c=='/' || c=='\\'))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid folder name");
+        String normalized = folderName(name);
         if (!db.query("SELECT id FROM file_folder WHERE organization_id=? AND parent_id IS NOT DISTINCT FROM ?::uuid AND name=? AND deleted_at IS NULL",
                 (rs,n) -> rs.getObject(1,UUID.class),org,parent,normalized).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A folder with that name already exists here");
@@ -153,6 +166,27 @@ class FileRepository {
         db.update("INSERT INTO file_folder(id,organization_id,parent_id,name,created_by) VALUES (?,?,?,?,?)",id,org,parent,normalized,actor);
         audit(org,actor,id,"FOLDER_CREATED");
         return new FolderView(id,parent,normalized);
+    }
+
+    private String folderName(String name) {
+        String normalized = name.trim();
+        if (normalized.isEmpty() || normalized.length()>200 || normalized.chars().anyMatch(c -> Character.isISOControl(c) || c=='/' || c=='\\'))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid folder name");
+        return normalized;
+    }
+
+    @Transactional
+    void renameFolder(Jwt jwt, UUID org, UUID folder, String name) {
+        lock(org);
+        UUID actor = authorize(jwt, org, "FILE_WRITE");
+        requireFolder(org, folder);
+        String normalized = folderName(name);
+        UUID parent = db.queryForObject("SELECT parent_id FROM file_folder WHERE organization_id=? AND id=? AND deleted_at IS NULL", UUID.class, org, folder);
+        if (!db.query("SELECT id FROM file_folder WHERE organization_id=? AND parent_id IS NOT DISTINCT FROM ?::uuid AND name=? AND id<>? AND deleted_at IS NULL",
+                (rs,n) -> rs.getObject(1,UUID.class), org, parent, normalized, folder).isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A folder with that name already exists here");
+        db.update("UPDATE file_folder SET name=? WHERE organization_id=? AND id=? AND deleted_at IS NULL", normalized, org, folder);
+        audit(org, actor, folder, "FOLDER_RENAMED");
     }
 
     @Transactional
@@ -209,10 +243,20 @@ class FileRepository {
         authorize(jwt, org, "FILE_READ");
         requireFile(org, file);
         return db.query(
-                "SELECT id,version_number,size_bytes,media_type,scan_status,created_at FROM file_version WHERE organization_id=? AND file_id=? ORDER BY version_number DESC",
+                "SELECT id,version_number,size_bytes,media_type,scan_status,created_at,processing_reason, (scan_status='FAILED' AND storage_version_id IS NOT NULL AND purged_at IS NULL) FROM file_version WHERE organization_id=? AND file_id=? ORDER BY version_number DESC",
                 (rs, n) -> new VersionView(rs.getObject(1, UUID.class), rs.getInt(2), rs.getLong(3), rs.getString(4),
-                        rs.getString(5), rs.getTimestamp(6).toInstant()),
+                        rs.getString(5), rs.getTimestamp(6).toInstant(), rs.getString(7), rs.getBoolean(8)),
                 org, file);
+    }
+
+    @Transactional
+    void retryProcessing(Jwt jwt, UUID org, UUID file, UUID version) {
+        lock(org);
+        UUID actor = authorize(jwt, org, "FILE_WRITE");
+        requireFile(org, file);
+        int changed = db.update("UPDATE file_version SET scan_status='UPLOADED',scan_attempts=0,next_attempt_at=now(),processing_reason=NULL,lease_id=NULL,lease_expires_at=NULL,updated_at=now() WHERE organization_id=? AND file_id=? AND id=? AND scan_status='FAILED' AND storage_version_id IS NOT NULL AND purged_at IS NULL", org, file, version);
+        if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "Version cannot be retried");
+        audit(org, actor, version, "FILE_PROCESSING_RETRIED");
     }
 
     @Transactional(readOnly = true)

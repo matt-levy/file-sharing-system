@@ -19,6 +19,7 @@ class FolderController {
     FolderController(FileRepository files) { this.files = files; }
     record Create(@NotBlank @Size(max=200) String name, UUID parentId) { }
     record Move(UUID parentId) { }
+    record Rename(@NotBlank @Size(max=200) String name) { }
     @GetMapping
     List<FileRepository.FolderView> list(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org) {
         return files.folders(jwt, org);
@@ -32,6 +33,11 @@ class FolderController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void move(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID folder, @RequestBody Move request) {
         files.moveFolder(jwt, org, folder, request.parentId());
+    }
+    @PutMapping("/{folder}/name")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void rename(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID folder, @Valid @RequestBody Rename request) {
+        files.renameFolder(jwt, org, folder, request.name());
     }
     @DeleteMapping("/{folder}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

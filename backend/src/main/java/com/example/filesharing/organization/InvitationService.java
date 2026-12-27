@@ -9,30 +9,25 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
+import java.util.Optional;
+import com.example.filesharing.platform.mail.InvitationDeliveryQueue;
+import com.example.filesharing.platform.mail.InvitationDeliverySource;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-class InvitationService {
+class InvitationService implements InvitationDeliverySource {
     private final JdbcTemplate db;
-    private final JavaMailSender mail;
-    private final String frontend;
-    private final String from;
+    private final InvitationDeliveryQueue delivery;
     private final SecureRandom random = new SecureRandom();
 
-    InvitationService(JdbcTemplate db, JavaMailSender mail, @Value("${app.invitation.frontend-url}") String frontend,
-            @Value("${app.invitation.from}") String from) {
+    InvitationService(JdbcTemplate db, InvitationDeliveryQueue delivery) {
         this.db = db;
-        this.mail = mail;
-        this.frontend = frontend;
-        this.from = from;
+        this.delivery = delivery;
     }
 
     private record Actor(UUID id, MembershipController.Role role) {
@@ -75,7 +70,8 @@ class InvitationService {
         return new InvitationController.Invitation(rs.getObject("id", UUID.class), rs.getString("email"),
                 MembershipController.Role.valueOf(rs.getString("role_code")), rs.getTimestamp("expires_at").toInstant(),
                 rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toInstant(),
-                rs.getTimestamp("accepted_at") == null ? null : rs.getTimestamp("accepted_at").toInstant());
+                rs.getTimestamp("accepted_at") == null ? null : rs.getTimestamp("accepted_at").toInstant(),
+                rs.getString("delivery_status"));
     }
 
     @Transactional
@@ -94,21 +90,47 @@ class InvitationService {
                 "INSERT INTO membership_invitation(id,organization_id,email,role_code,token_hash,expires_at,created_by) VALUES (?,?,?,?,?,now()+interval '7 days',?)",
                 id, org, normalized, role.name(), hash(token), actor.id());
         audit(org, actor.id(), id, "MEMBERSHIP_INVITED");
-        SimpleMailMessage message = new SimpleMailMessage();
-        message.setFrom(from);
-        message.setTo(normalized);
-        message.setSubject("Organization invitation");
-        message.setText("Sign in with the verified email address that received this message to accept your invitation: "
-                + frontend + "/#invite=" + token);
-        mail.send(message);
-        return db.queryForObject("SELECT * FROM membership_invitation WHERE id=?", this::map, id);
+        delivery.enqueue(Kind.MEMBERSHIP,id);
+        return db.queryForObject("SELECT i.*,COALESCE(d.status,'SENT') delivery_status FROM membership_invitation i LEFT JOIN invitation_delivery d ON d.kind='MEMBERSHIP' AND d.invitation_id=i.id WHERE i.id=?", this::map, id);
     }
 
     @Transactional(readOnly = true)
     List<InvitationController.Invitation> list(Jwt jwt, UUID org) {
         manager(jwt, org);
-        return db.query("SELECT * FROM membership_invitation WHERE organization_id=? ORDER BY created_at DESC",
+        return db.query("SELECT i.*,COALESCE(d.status,'SENT') delivery_status FROM membership_invitation i LEFT JOIN invitation_delivery d ON d.kind='MEMBERSHIP' AND d.invitation_id=i.id WHERE i.organization_id=? ORDER BY i.created_at DESC",
                 this::map, org);
+    }
+
+    @Override public Kind kind() { return Kind.MEMBERSHIP; }
+
+    @Override
+    @Transactional
+    public Optional<Message> prepare(UUID invitationId, byte[] tokenHash, UUID deliveryId, UUID leaseId) {
+        var organizations=db.query("SELECT organization_id FROM membership_invitation WHERE id=?",(rs,n) -> rs.getObject(1,UUID.class),invitationId);
+        if (organizations.isEmpty()) return Optional.empty();
+        lockOrganization(organizations.getFirst());
+        if (db.query("SELECT id FROM invitation_delivery WHERE id=? AND lease_id=? AND status='SENDING' AND lease_expires_at>now() FOR UPDATE",
+                (rs,n) -> rs.getObject(1,UUID.class), deliveryId, leaseId).isEmpty()) return Optional.empty();
+        var prepared=db.query("""
+                UPDATE membership_invitation SET token_hash=? WHERE id=? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>now()
+                AND EXISTS (SELECT 1 FROM invitation_delivery d WHERE d.id=? AND d.lease_id=? AND d.status='SENDING' AND d.lease_expires_at>now())
+                RETURNING email
+                """,(rs,n) -> new Message(rs.getString(1),"Organization invitation","invite",
+                        "Sign in with the verified email address that received this message to accept your invitation: "),
+                tokenHash,invitationId,deliveryId,leaseId).stream().findFirst();
+        if (prepared.isEmpty() && !db.query("SELECT id FROM membership_invitation WHERE id=? AND accepted_at IS NOT NULL",
+                (rs,n) -> rs.getObject(1,UUID.class),invitationId).isEmpty())
+            db.update("UPDATE invitation_delivery SET status='SENT',lease_id=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=? AND lease_id=? AND status='SENDING'",deliveryId,leaseId);
+        return prepared;
+    }
+
+    @Transactional
+    void retry(Jwt jwt, UUID org, UUID id) {
+        lockOrganization(org);
+        Actor actor = manager(jwt, org);
+        if (db.query("SELECT id FROM membership_invitation WHERE id=? AND organization_id=? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>now() AND (role_code='MEMBER' OR ?='OWNER')",
+                (rs,n) -> rs.getObject(1,UUID.class), id, org, actor.role().name()).isEmpty() || !delivery.retry(Kind.MEMBERSHIP,id))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     @Transactional

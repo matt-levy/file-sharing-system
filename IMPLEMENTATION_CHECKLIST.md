@@ -1,5 +1,12 @@
 # MVP implementation checklist
 
+## Local product and reliability work
+
+- [x] Folder rename, file sorting, quota visibility and clearer processing feedback
+- [x] Processing recovery and actionable, secret-safe operational signals
+- [x] Resilient local invitation delivery without storing invitation tokens in plaintext
+- [x] Expand automated backend, browser and CI coverage for these changes (GitHub Actions configuration added; hosted execution not yet verified)
+
 - [x] PostgreSQL domain schema and migration verification
 - [x] Initial domain migration with tenant-scoped foreign keys
 - [ ] OIDC authentication and local identity provider; Cognito configuration

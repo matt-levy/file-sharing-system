@@ -219,6 +219,11 @@ button.back-link { margin: 0 0 1.2rem; }
 .breadcrumbs { margin-bottom: .75rem; }
 .file-toolbar { align-items: center; margin: 0 0 1rem; }
 .file-toolbar h3 { font-size: 1.05rem; }
+.sort-control { margin: 0; font-size: .75rem; }
+.sort-control select { margin-top: .2rem; padding: .55rem; }
+.quota-note { margin: -.3rem 0 .85rem; color: var(--muted); font-size: .78rem; }
+.rename-folder { padding: .8rem; margin: 0 0 1rem; border: 1px solid var(--border-soft); border-radius: .35rem; background: var(--surface-muted); }
+.rename-folder label { margin: 0 0 .4rem; }
 .dropzone { padding: .65rem .85rem; background: #fff; border-radius: .35rem; }
 .upload-icon { width: 2rem; height: 2rem; border-radius: .35rem; }
 .dropzone .upload-hint { margin-top: .15rem; }

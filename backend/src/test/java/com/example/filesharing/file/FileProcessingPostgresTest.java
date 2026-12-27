@@ -93,6 +93,24 @@ class FileProcessingPostgresTest {
     }
 
     @Test
+    void onlyAuthorizedUsersCanRetryFailedStoredVersionsAndRejectedVersionsStayBlocked() throws Exception {
+        UUID version=uploaded();
+        UUID org=db.queryForObject("SELECT organization_id FROM file_version WHERE id=?",UUID.class,version);
+        UUID file=db.queryForObject("SELECT file_id FROM file_version WHERE id=?",UUID.class,version);
+        String subject=db.queryForObject("SELECT u.subject FROM app_user u JOIN file_version v ON v.uploaded_by=u.id WHERE v.id=?",String.class,version);
+        String path="/api/organizations/"+org+"/files/"+file+"/versions/"+version+"/retry";
+        db.update("UPDATE file_version SET scan_status='FAILED',scan_attempts=3 WHERE id=?",version);
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer("https://example.test").subject("outsider")))).andExpect(status().isNotFound());
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer("https://example.test").subject(subject)))).andExpect(status().isAccepted());
+        assertThat(scanStatus(version)).isEqualTo("UPLOADED");
+        assertThat(db.queryForObject("SELECT scan_attempts FROM file_version WHERE id=?",Integer.class,version)).isZero();
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer("https://example.test").subject(subject)))).andExpect(status().isConflict());
+        db.update("UPDATE file_version SET scan_status='REJECTED' WHERE id=?",version);
+        mvc.perform(post(path).with(jwt().jwt(t -> t.issuer("https://example.test").subject(subject)))).andExpect(status().isConflict());
+        assertThat(scanStatus(version)).isEqualTo("REJECTED");
+    }
+
+    @Test
     void foldersAndMovesAreTenantScopedAndPreserveFileVersions() throws Exception {
         UUID org=UUID.randomUUID(), otherOrg=UUID.randomUUID(), user=UUID.randomUUID(), otherUser=UUID.randomUUID();
         String issuer="https://example.test", subject=UUID.randomUUID().toString(), other=UUID.randomUUID().toString();
@@ -172,6 +190,32 @@ class FileProcessingPostgresTest {
     }
 
     @Test
+    void renameSortAndQuotaEnforceTenantPermissions() throws Exception {
+        UUID org=UUID.randomUUID(), user=UUID.randomUUID(), other=UUID.randomUUID(), folder=UUID.randomUUID(), duplicate=UUID.randomUUID();
+        String issuer="https://example.test", subject=UUID.randomUUID().toString(), outsider=UUID.randomUUID().toString();
+        db.update("INSERT INTO app_user(id,issuer,subject) VALUES (?,?,?),(?,?,?)",user,issuer,subject,other,issuer,outsider);
+        db.update("INSERT INTO organization(id,name,storage_quota_bytes) VALUES (?,?,?)",org,"Test",1000);
+        db.update("INSERT INTO organization_membership(organization_id,user_id,role_code) VALUES (?,?,'MEMBER')",org,user);
+        db.update("INSERT INTO file_folder(id,organization_id,name,created_by) VALUES (?,?,?,?),(?,?,?,?)",folder,org,"First",user,duplicate,org,"Existing",user);
+        String base="/api/organizations/"+org;
+        mvc.perform(put(base+"/folders/"+folder+"/name").with(jwt().jwt(t -> t.issuer(issuer).subject(outsider)))
+                .contentType("application/json").content("{\"name\":\"Changed\"}")).andExpect(status().isNotFound());
+        mvc.perform(put(base+"/folders/"+folder+"/name").with(jwt().jwt(t -> t.issuer(issuer).subject(subject)))
+                .contentType("application/json").content("{\"name\":\"Existing\"}")).andExpect(status().isConflict());
+        mvc.perform(put(base+"/folders/"+folder+"/name").with(jwt().jwt(t -> t.issuer(issuer).subject(subject)))
+                .contentType("application/json").content("{\"name\":\"  Changed  \"}")).andExpect(status().isNoContent());
+        assertThat(db.queryForObject("SELECT name FROM file_folder WHERE id=?",String.class,folder)).isEqualTo("Changed");
+        assertThat(db.queryForObject("SELECT count(*) FROM audit_event WHERE organization_id=? AND resource_id=? AND event_type='FOLDER_RENAMED'",Integer.class,org,folder)).isEqualTo(1);
+        db.update("INSERT INTO stored_file(id,organization_id,name,created_by) VALUES (?,?,?,?),(?,?,?,?)",UUID.randomUUID(),org,"zeta.png",user,UUID.randomUUID(),org,"alpha.png",user);
+        mvc.perform(get(base+"/files?sort=name").with(jwt().jwt(t -> t.issuer(issuer).subject(subject))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].name").value("alpha.png"));
+        mvc.perform(get(base+"/files?sort=invalid").with(jwt().jwt(t -> t.issuer(issuer).subject(subject)))).andExpect(status().isBadRequest());
+        mvc.perform(get(base+"/files/quota").with(jwt().jwt(t -> t.issuer(issuer).subject(subject))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.quotaBytes").value(1000)).andExpect(jsonPath("$.usedBytes").value(0));
+        mvc.perform(get(base+"/files/quota").with(jwt().jwt(t -> t.issuer(issuer).subject(outsider)))).andExpect(status().isNotFound());
+    }
+
+    @Test
     void cleanScannedObjectBecomesAvailable() throws Exception {
         UUID id = uploaded();
         when(storage.read(any())).thenAnswer(inv -> new ByteArrayInputStream(png()));
@@ -212,6 +256,7 @@ class FileProcessingPostgresTest {
         when(storage.read(any())).thenAnswer(inv -> new ByteArrayInputStream(pdf));
         worker.processNext();
         assertThat(scanStatus(id)).isEqualTo("REJECTED");
+        assertThat(db.queryForObject("SELECT processing_reason FROM file_version WHERE id=?",String.class,id)).isEqualTo("UNSUPPORTED_CONTENT");
     }
 
     @Test
@@ -221,6 +266,7 @@ class FileProcessingPostgresTest {
         when(scanner.scan(any(), anyLong())).thenThrow(new IOException("unavailable"));
         worker.processNext();
         assertThat(scanStatus(id)).isEqualTo("UPLOADED");
+        assertThat(db.queryForObject("SELECT processing_reason FROM file_version WHERE id=?",String.class,id)).isEqualTo("PROCESSING_ERROR");
         db.update(
                 "UPDATE file_version SET scan_attempts=3, scan_status='SCANNING', lease_id=?, lease_expires_at=now()-interval '1 second' WHERE id=?",
                 UUID.randomUUID(), id);
@@ -270,6 +316,7 @@ class FileProcessingPostgresTest {
         when(scanner.scan(any(), anyLong())).thenReturn(MalwareScanner.Result.INFECTED);
         worker.processNext();
         assertThat(scanStatus(id)).isEqualTo("REJECTED");
+        assertThat(db.queryForObject("SELECT processing_reason FROM file_version WHERE id=?",String.class,id)).isEqualTo("MALWARE_DETECTED");
     }
 
     @Test

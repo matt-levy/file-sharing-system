@@ -31,8 +31,12 @@ class InvitationController {
     }
 
     record Invitation(UUID id, String email, MembershipController.Role role, Instant expiresAt, Instant revokedAt,
-            Instant acceptedAt) {
+            Instant acceptedAt, String deliveryStatus) {
     }
+
+    @PostMapping("/organizations/{org}/invitations/{id}/retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void retry(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID id) { invitations.retry(jwt, org, id); }
 
     @PostMapping("/organizations/{org}/invitations")
     @ResponseStatus(HttpStatus.CREATED)

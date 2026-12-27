@@ -73,7 +73,7 @@ test('shares a scanned PDF only with its verified recipient and revokes access',
   const dialog=page.getByRole('dialog');
   await dialog.getByLabel('Recipient email').fill(recipientAddress);
   await dialog.getByRole('button',{name:'Send invitation'}).click();
-  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  await expect(page.getByText('Invitation queued for delivery.')).toBeVisible();
   const link=await emailLink(page,recipientAddress,'#share=');
   const otherContext=await browser.newContext(), other=await otherContext.newPage();
   await other.goto(link);
@@ -135,7 +135,7 @@ test('registers, signs in, and creates an organization through the UI', async ({
   const recipient = `${randomUUID().replaceAll('-', '')}@example.test`;
   await page.getByLabel('Email address').fill(recipient);
   await page.getByRole('button', { name: 'Send invitation' }).click();
-  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  await expect(page.getByText('Invitation queued for delivery.')).toBeVisible();
   await expect(page.getByText(recipient)).toBeVisible();
   await page.getByRole('button', { name: 'Revoke' }).click();
   await expect(page.getByText('Revoked')).toBeVisible();
@@ -166,7 +166,7 @@ test('accepts an invitation as the verified recipient', async ({ page, browser }
   await page.getByRole('link', { name: 'Members' }).click();
   await page.getByLabel('Email address').fill(recipientAddress);
   await page.getByRole('button', { name: 'Send invitation' }).click();
-  await expect(page.getByText('Invitation sent.')).toBeVisible();
+  await expect(page.getByText('Invitation queued for delivery.')).toBeVisible();
   const link=await emailLink(page,recipientAddress,'#invite=');
   const context=await browser.newContext();
   const recipient=await context.newPage();
@@ -199,6 +199,9 @@ test('uploads, scans, downloads, versions, and deletes a file', async ({ page, b
   expect(ownerOrg).toBeTruthy();
   await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Download version 1' })).toBeVisible({ timeout:60_000 });
+  await expect(page.getByText(/Storage: .* used/)).toBeVisible();
+  await page.getByLabel('Sort files').selectOption('name');
+  await expect(page.getByLabel('Sort files')).toHaveValue('name');
   await expect(tree.getByRole('button', {name:`Show ${filename}`})).toBeVisible();
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -220,6 +223,15 @@ test('uploads, scans, downloads, versions, and deletes a file', async ({ page, b
   await expect(fileList.getByText(filename,{ exact:true })).toHaveCount(0);
   await page.getByRole('button', { name: /^Projects Folder/ }).click();
   await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
+  await page.getByRole('button', {name:'Rename folder Projects'}).click();
+  await page.locator('#rename-folder').fill('Projects renamed');
+  await page.getByRole('button', {name:'Save name'}).click();
+  await expect(tree.getByRole('button', {name:'Projects renamed',exact:true})).toBeVisible();
+  await expect(fileList.getByText(filename,{exact:true})).toBeVisible();
+  await page.getByRole('button', {name:'Rename folder Projects renamed'}).click();
+  await page.locator('#rename-folder').fill('Projects');
+  await page.getByRole('button', {name:'Save name'}).click();
+  await expect(tree.getByRole('button', {name:'Projects',exact:true})).toBeVisible();
   await expect(tree.getByRole('button', {name:`Show ${filename}`})).toBeVisible();
   await tree.getByRole('button', {name:`Show ${filename}`}).click();
   await expect(page.getByLabel('Search files')).toHaveValue(filename);

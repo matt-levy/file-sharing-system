@@ -46,6 +46,10 @@ class ShareController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void revoke(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID share) { shares.revoke(jwt, org, share); }
 
+    @PostMapping("/organizations/{org}/shares/{share}/retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void retry(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID share) { shares.retry(jwt,org,share); }
+
     @GetMapping("/organizations/{org}/shares/{share}/activity")
     List<Instant> activity(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID share) {
         return shares.history(jwt, org, share);
