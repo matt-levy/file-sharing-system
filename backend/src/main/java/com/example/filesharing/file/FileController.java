@@ -82,20 +82,27 @@ class FileController {
             @RequestParam(required = false) String folder, @RequestParam(defaultValue = "newest") String sort) {
         UUID folderId = null;
         if (folder != null && !folder.equals("root")) {
-            try { folderId = UUID.fromString(folder); }
-            catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+            try {
+                folderId = UUID.fromString(folder);
+            } catch (IllegalArgumentException invalid) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            }
         }
         return files.list(jwt, org, search, limit, offset, folder != null, folderId, sort);
     }
 
     @GetMapping("/quota")
-    FileRepository.QuotaView quota(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org) { return files.quota(jwt, org); }
+    FileRepository.QuotaView quota(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org) {
+        return files.quota(jwt, org);
+    }
 
-    record MoveFile(UUID folderId) { }
+    record MoveFile(UUID folderId) {
+    }
 
     @PutMapping("/{fileId}/folder")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void move(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID fileId, @RequestBody MoveFile request) {
+    void move(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID fileId,
+            @RequestBody MoveFile request) {
         files.move(jwt, org, fileId, request.folderId());
     }
 
@@ -135,5 +142,32 @@ class FileController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org, @PathVariable UUID fileId) {
         files.delete(jwt, org, fileId);
+    }
+
+    @GetMapping("/{fileId}/favorite")
+    boolean isFavorite(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
+            @PathVariable UUID fileId) {
+        return files.isFavorite(jwt, org, fileId);
+    }
+
+    @PutMapping("/{fileId}/favorite")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void addFavorite(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
+            @PathVariable UUID fileId) {
+        files.addFavorite(jwt, org, fileId);
+    }
+
+    @DeleteMapping("/{fileId}/favorite")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeFavorite(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
+            @PathVariable UUID fileId) {
+        files.removeFavorite(jwt, org, fileId);
+    }
+
+    @GetMapping("/favorites")
+    List<FileRepository.FileView> getFavorites(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID org,
+            @RequestParam(defaultValue = "25") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue = "0") @Min(0) int offset) {
+        return files.listFavorites(jwt, org, limit, offset);
     }
 }

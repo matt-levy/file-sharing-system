@@ -219,8 +219,8 @@ button.back-link { margin: 0 0 1.2rem; }
 .breadcrumbs { margin-bottom: .75rem; }
 .file-toolbar { align-items: center; margin: 0 0 1rem; }
 .file-toolbar h3 { font-size: 1.05rem; }
-.sort-control { margin: 0; font-size: .75rem; }
-.sort-control select { margin-top: .2rem; padding: .55rem; }
+.sort-control { display: inline-flex; align-items: center; gap: .45rem; margin: 0; color: var(--muted); font-size: .78rem; }
+.sort-control select { margin: 0; min-height: 2.65rem; padding: .55rem; }
 .quota-note { margin: -.3rem 0 .85rem; color: var(--muted); font-size: .78rem; }
 .rename-folder { padding: .8rem; margin: 0 0 1rem; border: 1px solid var(--border-soft); border-radius: .35rem; background: var(--surface-muted); }
 .rename-folder label { margin: 0 0 .4rem; }
@@ -235,6 +235,13 @@ button.folder-card { background: #fff; border-radius: .35rem; }
 .file-list:not(:empty) { border: 1px solid var(--border-soft); border-radius: .35rem; }
 .file-list > li { margin: 0; padding: .75rem .85rem; border: 0; border-radius: 0; border-bottom: 1px solid var(--border-soft); }
 .file-list > li:last-child { border-bottom: 0; }
+.explorer-content [hidden] { display: none; }
+button.favorite-button { margin-left: auto; padding: .45rem; color: #586b81; background: transparent; border: 1px solid transparent; border-radius: .35rem; }
+button.favorite-button:hover:not(:disabled) { color: #945d00; background: #fff7e3; }
+button.favorite-button[aria-pressed='true'] { color: #945d00; }
+button.favorite-button[aria-pressed='true'] svg { fill: #e8ad36; }
+button.favorite-button svg, .favorites-filter svg { width: 1.15rem; height: 1.15rem; }
+button.favorites-filter[aria-pressed='true'] { color: var(--primary); background: var(--surface-soft); border-color: var(--primary); }
 .versions-heading { margin-top: .55rem; color: var(--subtle); font-size: .68rem; font-weight: 750; letter-spacing: .08em; }
 .version-list { margin: .25rem 0 0; }
 .version-list > li { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .35rem .75rem; padding: .4rem .55rem; background: var(--surface-muted); border: 0; border-bottom: 1px solid #fff; }
@@ -261,6 +268,79 @@ button.folder-card { background: #fff; border-radius: .35rem; }
 .activity-list { padding-left: 1.2rem; margin: .8rem 0 0; color: var(--muted); font-size: .8rem; }
 .status-active { color: #2d7350; background: #e8f5eb; }
 .status-revoked { color: #a04438; background: #fcedea; }
+
+/* Organization workspace: a quiet navigation rail and a full-width explorer. */
+.workspace-main { max-width: none; margin: 0 auto; padding: 1.1rem clamp(1rem, 3vw, 2.5rem) 3rem; }
+.workspace-main .page-intro { margin: .35rem 0 .9rem; }
+.workspace-main .page-intro h1 { margin: .2rem 0 0; font-size: 1.45rem; letter-spacing: -.025em; }
+.workspace-main .page-intro p, .workspace-main .page-intro .eyebrow, .workspace-main .intro-badge { display: none; }
+.workspace-main .back-link { margin-bottom: .25rem; font-size: .78rem; }
+.workspace-main .workspace-tabs { margin-top: 0; }
+.workspace-main .files-section { padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.workspace-main .files-section > .section-heading { margin: 0; padding: .85rem 1rem; background: #fff; border: 1px solid var(--border-soft); border-bottom: 0; }
+.workspace-main .files-section > .section-heading h2 { margin: 0; font-size: .92rem; }
+.workspace-main .files-section > .section-heading .section-kicker, .workspace-main .files-section > .section-heading p, .workspace-main .files-section > .section-heading > .heading-icon { display: none; }
+.workspace-main .explorer-layout { grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr); gap: 0; min-height: 65vh; background: #fff; border: 1px solid var(--border-soft); border-top: 0; }
+.workspace-main .folder-tree { min-height: 65vh; max-height: calc(100vh - 12rem); padding: 1rem .65rem; border: 0; border-right: 1px solid var(--border-soft); border-radius: 0; background: #f6f8fb; }
+.workspace-main .explorer-content { padding: 1.3rem clamp(1rem, 2.5vw, 2rem) 2rem; }
+.workspace-main .file-toolbar h3 { font-size: 1.35rem; letter-spacing: -.025em; }
+.workspace-main .folder-list { display: block; margin: .8rem 0 0; border-top: 1px solid var(--border-soft); }
+.workspace-main .folder-list > li { border-bottom: 1px solid var(--border-soft); }
+.workspace-main button.folder-card { min-height: 3.5rem; padding: .45rem .65rem; border: 0; border-radius: 0; }
+.workspace-main .folder-card .heading-icon { width: 2rem; height: 2rem; background: transparent; }
+.workspace-main .folder-card small { display: none; }
+.workspace-main .file-list:not(:empty) { border: 0; border-radius: 0; }
+.workspace-main .file-list > li { display: grid; grid-template-columns: minmax(12rem, 1fr) auto auto; align-items: center; gap: .5rem 1rem; padding: .65rem; border-bottom: 1px solid var(--border-soft); }
+.workspace-main .file-list > li:hover { background: #f8faff; }
+.workspace-main .file-icon { width: 2rem; height: 2rem; background: transparent; }
+.workspace-main .file-title { gap: .5rem; }
+.workspace-main .file-title > div { flex: 1; }
+.workspace-main .file-actions { margin: 0; gap: .3rem; }
+.workspace-main .file-actions .text-danger { margin-left: 0; }
+.workspace-main .file-actions button, .workspace-main .version-upload { min-height: 2.1rem; padding: .4rem .5rem; }
+.file-details { min-width: 0; }
+.file-details summary { display: flex; align-items: center; gap: .4rem; padding: .4rem; color: var(--muted); font-size: .76rem; font-weight: 650; list-style: none; }
+.file-details summary::-webkit-details-marker { display: none; }
+.file-details summary:hover { color: var(--primary); }
+.file-details summary > svg { width: .8rem; height: .8rem; }
+.file-details[open] { grid-column: 1 / -1; grid-row: 2; }
+.file-details[open] summary > svg { transform: rotate(90deg); }
+.details-count { color: var(--subtle); font-weight: 500; }
+.file-details .version-list { margin: .35rem 0 0; }
+
+/* Directory listing: shared columns make folders and files read as one list. */
+.workspace-main .explorer-content { padding-top: 1rem; }
+.workspace-main .breadcrumbs { margin-bottom: .5rem; font-size: .78rem; }
+.workspace-main .file-toolbar { margin-bottom: .65rem; }
+.workspace-main .file-toolbar h3 { margin: 0; font-size: 1.45rem; }
+.workspace-main .quota-note { margin: 0 0 .8rem; }
+.workspace-main .dropzone { min-height: 3.15rem; padding: .55rem .75rem; border: 1px dashed #c6d3e1; background: #f9fbfe; }
+.workspace-main .dropzone .upload-icon { width: 1.8rem; height: 1.8rem; }
+.workspace-main .dropzone strong { display: block; font-size: .8rem; }
+.workspace-main .dropzone p { font-size: .73rem; line-height: 1.35; }
+.workspace-main .dropzone .upload-hint { display: none; }
+.workspace-main .dropzone button { padding: .48rem .7rem; }
+.workspace-main .format-note { margin: .35rem 0 .8rem; font-size: .72rem; }
+.explorer-columns { display: grid; grid-template-columns: minmax(12rem, 1fr) 11rem 10rem; gap: 1rem; padding: .65rem; color: var(--subtle); border-bottom: 1px solid var(--border); font-size: .7rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.workspace-main .folder-list { margin: 0; border-top: 0; }
+.workspace-main button.folder-card { display: grid; grid-template-columns: minmax(12rem, 1fr) 11rem 10rem; gap: 1rem; align-items: center; width: 100%; min-height: 3.65rem; }
+.folder-identity { display: flex; align-items: center; min-width: 0; gap: .5rem; }
+.folder-identity strong { overflow-wrap: anywhere; }
+.folder-kind { color: var(--subtle); font-size: .78rem; font-weight: 500; }
+.workspace-main .folder-card > svg { justify-self: end; width: .9rem; height: .9rem; color: var(--subtle); }
+.workspace-main .file-list > li { grid-template-columns: minmax(12rem, 1fr) 11rem 10rem; }
+.workspace-main .file-title { grid-column: 1; grid-row: 1; }
+.workspace-main .file-details { grid-column: 2; grid-row: 1; }
+.workspace-main .file-details[open] { grid-column: 1 / -1; grid-row: 2; }
+.workspace-main .file-actions { grid-column: 3; grid-row: 1; }
+.workspace-main .file-actions { flex-wrap: nowrap; justify-content: flex-end; }
+.workspace-main .file-actions .row-action { width: 2.15rem; height: 2.15rem; min-height: 0; padding: .45rem; border-color: transparent; background: transparent; }
+.workspace-main .file-actions .row-action:hover { background: var(--surface-soft); }
+.workspace-main .file-actions .row-action svg { margin: 0; }
+.workspace-main .file-title p { font-size: .72rem; }
+@media (min-width: 651px) and (max-width: 1050px) {
+  .explorer-columns, .workspace-main button.folder-card, .workspace-main .file-list > li { grid-template-columns: minmax(9rem, 1fr) 8rem 9rem; gap: .4rem; }
+}
 @media (max-width: 650px) {
   main { margin-top: 2rem; }
   .intro-badge { display: none; }
@@ -278,4 +358,18 @@ button.folder-card { background: #fff; border-radius: .35rem; }
   .home-grid > section + section { margin-top: 0; }
   .file-actions .text-danger { margin-left: 0; }
   .version-list > li { align-items: flex-start; flex-direction: column; }
+  .workspace-main { padding-inline: .75rem; }
+  .workspace-main .explorer-layout { grid-template-columns: minmax(0, 1fr); }
+  .workspace-main .folder-tree { min-height: 0; max-height: 14rem; border-right: 0; border-bottom: 1px solid var(--border-soft); }
+  .workspace-main .explorer-content { padding: 1rem .75rem; }
+  .workspace-main .file-list > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .workspace-main .file-title { grid-column: 1 / -1; }
+  .workspace-main .file-details, .workspace-main .file-details[open] { grid-column: 1 / -1; grid-row: 2; }
+  .workspace-main .file-actions { grid-column: 1 / -1; grid-row: 3; }
+  .explorer-columns { grid-template-columns: 1fr auto; }
+  .explorer-columns span:nth-child(2) { display: none; }
+  .workspace-main button.folder-card { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+  .workspace-main .folder-kind { display: none; }
+  .workspace-main .file-list > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .workspace-main .file-actions { justify-content: flex-start; }
 }

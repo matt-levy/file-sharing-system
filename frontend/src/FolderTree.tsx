@@ -111,13 +111,13 @@ export function FolderTree({ folders, currentFolder, loading, onSelect, organiza
     {movingName && <div className="tree-move-prompt" role="status"><p>Choose a folder for <strong>{movingName}</strong>.</p><button type="button" className="secondary" onClick={onCancelMove}>Cancel</button></div>}
     {!creating && !movingName && <button type="button" className="folder-tree-create" onClick={onStartCreate}><Icon name="plus" /> New folder</button>}
     {creating && <form className="tree-create-form" onSubmit={onCreate}>
-      <p>Creating in <strong>{folders.find(folder => folder.id === currentFolder)?.name || 'Root folder'}</strong></p>
+      <p>Creating in <strong>{folders.find(folder => folder.id === currentFolder)?.name || 'Files'}</strong></p>
       <label htmlFor="folder-name">Folder name</label><input id="folder-name" maxLength={200} required autoFocus value={folderName} onChange={event => onFolderNameChange(event.target.value)} />
       {error && <p role="alert" className="error">{error}</p>}
       <div className="tree-create-actions"><button aria-label="Create folder" disabled={saving}>{saving ? 'Creating…' : 'Create'}</button><button type="button" className="secondary" disabled={saving} onClick={onCancelCreate}>Cancel</button></div>
     </form>}
-    <div className="folder-tree-row"><button className="folder-tree-toggle" aria-label={`${rootOpen ? 'Collapse' : 'Expand'} Root folder`} aria-expanded={rootOpen} onClick={() => toggle('root')}><Icon name="chevron" /></button>
-      <button className={`folder-tree-root${dropTarget === 'root' ? ' is-drop-target' : ''}`} aria-current={currentFolder === null ? 'location' : undefined} onDragOver={event => dragOver(event, 'root')} onDragLeave={() => setDropTarget(null)} onDrop={event => drop(event, null)} onClick={() => selectFolder(null)}><Icon name="folder" /> <span>Root folder</span></button></div>
+    <div className="folder-tree-row"><button className="folder-tree-toggle" aria-label={`${rootOpen ? 'Collapse' : 'Expand'} Files`} aria-expanded={rootOpen} onClick={() => toggle('root')}><Icon name="chevron" /></button>
+      <button className={`folder-tree-root${dropTarget === 'root' ? ' is-drop-target' : ''}`} aria-current={currentFolder === null ? 'location' : undefined} onDragOver={event => dragOver(event, 'root')} onDragLeave={() => setDropTarget(null)} onDrop={event => drop(event, null)} onClick={() => selectFolder(null)}><Icon name="folder" /> <span>Files</span></button></div>
     {rootOpen && <>{renderChildren(null)}<FolderFiles folderId={null} organizationId={organizationId} getToken={getToken} revision={revision} onSelectFile={onSelectFile} /></>}
     {folders.length === 0 && <p className="folder-tree-empty">{loading ? 'Loading folders…' : 'Create a folder to get organized.'}</p>}
     <p className="folder-tree-hint">Drag items onto a folder to move them.</p>

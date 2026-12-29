@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from 'react';
 
-type Name = 'folder' | 'upload' | 'download' | 'share' | 'trash' | 'history' | 'send' | 'chevron' | 'grip' | 'file' | 'search' | 'people' | 'shield' | 'arrow' | 'plus' | 'check';
+type Name = 'folder' | 'upload' | 'download' | 'share' | 'trash' | 'history' | 'send' | 'chevron' | 'grip' | 'file' | 'search' | 'people' | 'shield' | 'arrow' | 'plus' | 'check' | 'star';
 
 const paths: Record<Name, ReactNode> = {
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
@@ -19,6 +19,7 @@ const paths: Record<Name, ReactNode> = {
   arrow: <path d="M5 12h14m-5-5 5 5-5 5" />,
   plus: <path d="M12 5v14M5 12h14" />,
   check: <path d="m5 12 4 4L19 6" />,
+  star: <path d="m12 3 2.75 5.57 6.15.89-4.45 4.34 1.05 6.12L12 17.03l-5.5 2.89 1.05-6.12L3.1 9.46l6.15-.89z" />,
 };
 
 export function Icon({ name, ...props }: SVGProps<SVGSVGElement> & { name: Name }) {

@@ -93,6 +93,30 @@ class FileProcessingPostgresTest {
     }
 
     @Test
+    void favoritesArePersonalTenantScopedAndHiddenAfterDeletion() throws Exception {
+        UUID org=UUID.randomUUID(), otherOrg=UUID.randomUUID(), first=UUID.randomUUID(), second=UUID.randomUUID(), outsider=UUID.randomUUID();
+        UUID file=UUID.randomUUID(), otherFile=UUID.randomUUID();
+        String issuer="https://example.test", a=UUID.randomUUID().toString(), b=UUID.randomUUID().toString(), c=UUID.randomUUID().toString();
+        db.update("INSERT INTO app_user(id,issuer,subject) VALUES (?,?,?),(?,?,?),(?,?,?)",first,issuer,a,second,issuer,b,outsider,issuer,c);
+        db.update("INSERT INTO organization(id,name) VALUES (?,?),(?,?)",org,"Favorites",otherOrg,"Other");
+        db.update("INSERT INTO organization_membership(organization_id,user_id,role_code) VALUES (?,?,'MEMBER'),(?,?,'MEMBER'),(?,?,'OWNER')",org,first,org,second,otherOrg,outsider);
+        db.update("INSERT INTO stored_file(id,organization_id,name,created_by) VALUES (?,?,?,?),(?,?,?,?)",file,org,"test.png",first,otherFile,otherOrg,"other.png",outsider);
+        String base="/api/organizations/"+org+"/files", endpoint=base+"/"+file+"/favorite";
+        mvc.perform(put(endpoint).with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(status().isNoContent());
+        mvc.perform(put(endpoint).with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(status().isNoContent());
+        mvc.perform(get(base).with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(status().isOk()).andExpect(jsonPath("$[0].favorited").value(true));
+        mvc.perform(get(base).with(jwt().jwt(t -> t.issuer(issuer).subject(b)))).andExpect(status().isOk()).andExpect(jsonPath("$[0].favorited").value(false));
+        mvc.perform(get(base+"/favorites").with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(get(base+"/favorites").with(jwt().jwt(t -> t.issuer(issuer).subject(b)))).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(put(endpoint).with(jwt().jwt(t -> t.issuer(issuer).subject(c)))).andExpect(status().isNotFound());
+        mvc.perform(put(base+"/"+otherFile+"/favorite").with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(status().isNotFound());
+        mvc.perform(delete(endpoint).with(jwt().jwt(t -> t.issuer(issuer).subject(b)))).andExpect(status().isNoContent());
+        mvc.perform(get(base+"/favorites").with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(jsonPath("$.length()").value(1));
+        db.update("UPDATE stored_file SET deleted_at=now() WHERE id=?",file);
+        mvc.perform(get(base+"/favorites").with(jwt().jwt(t -> t.issuer(issuer).subject(a)))).andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
     void onlyAuthorizedUsersCanRetryFailedStoredVersionsAndRejectedVersionsStayBlocked() throws Exception {
         UUID version=uploaded();
         UUID org=db.queryForObject("SELECT organization_id FROM file_version WHERE id=?",UUID.class,version);
