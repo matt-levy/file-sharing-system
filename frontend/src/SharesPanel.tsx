@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { SectionHeader } from './SectionHeader';
 import { StatusBadge } from './StatusBadge';
 import { Icon } from './Icon';
@@ -13,26 +13,31 @@ export function SharesPanel({ organizationId, getToken, target, close }: { organ
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const [loading,setLoading]=useState(true);
+  const [loadError,setLoadError]=useState('');
+  const [sending,setSending]=useState(false);
+  const sendingRef=useRef(false);
   const [activity,setActivity]=useState<Record<string,string[]>>({});
   const base=`/api/organizations/${organizationId}/shares`;
   const load=useCallback(async () => {
     try {
       const response=await fetch(base,{headers:{Authorization:`Bearer ${await getToken()}`}});
       if (!response.ok) throw new Error();
-      setShares(await response.json());
-    } catch { setError('Unable to load shared documents.'); }
+      setShares(await response.json()); setLoadError('');
+    } catch { setLoadError('Unable to refresh shared documents.'); }
     finally { setLoading(false); }
   },[base,getToken]);
   useEffect(() => { void load(); const timer=window.setInterval(() => void load(),5000); return () => window.clearInterval(timer); },[load]);
   async function create(event:FormEvent) {
-    event.preventDefault(); if(!target) return;
-    setError(''); setNotice('');
+    event.preventDefault(); if(!target || sendingRef.current) return;
+    sendingRef.current=true; setSending(true); setError(''); setNotice('');
     try {
       const response=await fetch(base,{method:'POST',headers:{Authorization:`Bearer ${await getToken()}`,'Content-Type':'application/json'},
         body:JSON.stringify({fileId:target.fileId,versionId:target.versionId,email,expiresAt:new Date(Date.now()+Number(days)*86400000).toISOString()})});
+      if(response.status===429) { setError('Too many invitations. Please wait and try again.'); return; }
       if(!response.ok) throw new Error();
       setEmail(''); close(); setNotice('Invitation queued for delivery.'); await load();
     } catch { setError('Unable to send the invitation. Check the address, permissions and file status.'); }
+    finally { sendingRef.current=false; setSending(false); }
   }
   async function revoke(id:string) {
     try {
@@ -60,7 +65,8 @@ export function SharesPanel({ organizationId, getToken, target, close }: { organ
     {target && <div className="share-dialog" role="dialog" aria-modal="false" aria-labelledby="share-title"><h3 id="share-title">Share {target.name}</h3><p>Only the recipient’s verified email address can access this version.</p>
       <form onSubmit={create}><label>Recipient email<input type="email" maxLength={254} required autoFocus placeholder="name@company.com" value={email} onChange={e=>setEmail(e.target.value)} /></label>
         <label>Expires in<select value={days} onChange={e=>setDays(e.target.value)}><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></label>
-        <div className="actions"><button aria-label="Send invitation"><Icon name="send" /> Send</button><button type="button" className="secondary" onClick={close}>Cancel</button></div></form></div>}
+        <div className="actions"><button aria-label="Send invitation" disabled={sending}><Icon name="send" /> {sending ? 'Sending…' : 'Send'}</button><button type="button" className="secondary" disabled={sending} onClick={close}>Cancel</button></div></form></div>}
+    {loadError && <div className="refresh-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void load()}>Retry</button></div>}
     {error && <p role="alert" className="error">{error}</p>}{notice && <p role="status">{notice}</p>}
     {loading ? <p role="status">Loading shares…</p> : shares.length===0 ? <p>No shared documents.</p> :
       <ul className="share-list">{shares.map(share => {

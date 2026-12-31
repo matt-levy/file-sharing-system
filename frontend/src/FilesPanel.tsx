@@ -4,12 +4,14 @@ import { Icon } from './Icon';
 import { FolderTree, type Folder } from './FolderTree';
 import { SectionHeader } from './SectionHeader';
 import { StatusBadge } from './StatusBadge';
+import { ConfirmDeleteDialog } from './ConfirmDeleteDialog';
 import { allowItemDrop, beginItemDrag, readItemDrop, type ExplorerItem } from './explorerDrag';
 
 type FileEntry = { id: string; name: string; createdAt: string; favorited: boolean };
 type Version = { id: string; versionNumber: number; size: number; mediaType: string; status: string; createdAt: string; processingReason: string | null; retryable: boolean };
 type Quota = { usedBytes: number; quotaBytes: number };
 type Props = { organizationId: string; getToken: () => Promise<string> };
+class UploadFailure extends Error {}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -27,6 +29,7 @@ export function FilesPanel({ organizationId, getToken }: Props) {
   const [savingFolder, setSavingFolder] = useState(false);
   const [folderError, setFolderError] = useState('');
   const [versions, setVersions] = useState<Record<string, Version[]>>({});
+  const [openVersions, setOpenVersions] = useState<Set<string>>(() => new Set());
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('newest');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -39,8 +42,12 @@ export function FilesPanel({ organizationId, getToken }: Props) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<FileEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const deletingRef = useRef(false);
   const [confirmFolderDelete, setConfirmFolderDelete] = useState(false);
   const [folderActionBusy, setFolderActionBusy] = useState(false);
   const [treeRevision, setTreeRevision] = useState(0);
@@ -51,6 +58,7 @@ export function FilesPanel({ organizationId, getToken }: Props) {
   const treeContainer = useRef<HTMLDivElement>(null);
   const moveTrigger = useRef<HTMLElement | null>(null);
   const loadSequence = useRef(0);
+  const viewKey = useRef(`${currentFolder || 'root'}:${favoritesOnly}`);
   const base = `/api/organizations/${organizationId}/files`;
 
   const load = useCallback(async () => {
@@ -79,15 +87,22 @@ export function FilesPanel({ organizationId, getToken }: Props) {
         if (!result.ok) throw new Error();
         return [file.id, await result.json() as Version[]] as const;
       }));
-      if (request === loadSequence.current) { setFiles(entries); setFolders(folderEntries); setQuota(quotaData); setVersions(Object.fromEntries(versionLists)); }
-    } catch { if (request === loadSequence.current) setError('Unable to load files.'); }
+      if (request === loadSequence.current) { setFiles(entries); setFolders(folderEntries); setQuota(quotaData); setVersions(Object.fromEntries(versionLists)); setLoadError(''); }
+    } catch { if (request === loadSequence.current) setLoadError('Unable to refresh files. Check your connection and try again.'); }
     finally { if (request === loadSequence.current) setLoading(false); }
   },[base,getToken,offset,search,currentFolder,organizationId,sort,favoritesOnly]);
-  useEffect(() => { setLoading(true); void load(); const timer=window.setInterval(() => void load(),5000); return () => window.clearInterval(timer); },[load]);
+  useEffect(() => {
+    const nextView=`${currentFolder || 'root'}:${favoritesOnly}`;
+    if (viewKey.current!==nextView) { viewKey.current=nextView; setFiles([]); setVersions({}); setOpenVersions(new Set()); }
+    setLoading(true); void load();
+    const timer=window.setInterval(() => void load(),5000);
+    return () => window.clearInterval(timer);
+  },[load,currentFolder,favoritesOnly]);
 
   async function upload(file: File, fileId?: string) {
+    setError(''); setNotice('');
     if(file.size===0 || file.size>20*1024*1024) { setError('Choose a file between 1 byte and 20 MiB.'); return; }
-    setBusy(true); setProgress(0); setError(''); setNotice('');
+    setBusy(true); setProgress(0);
     try {
       const token=await getToken();
       await new Promise<void>((resolve,reject) => {
@@ -95,12 +110,18 @@ export function FilesPanel({ organizationId, getToken }: Props) {
         xhr.open('POST',fileId ? `${base}/${fileId}/versions` : `${base}${currentFolder ? `?folderId=${encodeURIComponent(currentFolder)}` : ''}`);
         xhr.setRequestHeader('Authorization',`Bearer ${token}`);
         xhr.upload.onprogress=event => { if(event.lengthComputable) setProgress(Math.round(event.loaded/event.total*100)); };
-        xhr.onerror=() => reject(new Error());
-        xhr.onload=() => xhr.status>=200 && xhr.status<300 ? resolve() : reject(new Error());
+        xhr.timeout=120_000;
+        xhr.onerror=() => reject(new UploadFailure('Network error. Check your connection and try again.'));
+        xhr.ontimeout=() => reject(new UploadFailure('Upload timed out. Check your connection and try again.'));
+        xhr.onload=() => xhr.status>=200 && xhr.status<300 ? resolve() : reject(new UploadFailure(
+          xhr.status===413 ? 'Upload is too large or exceeds your organization’s available storage.' :
+          xhr.status===401 ? 'Your session has expired. Sign in and try again.' :
+          xhr.status===403 || xhr.status===404 ? 'You no longer have access to this location.' :
+          'Unable to upload the file. Please try again.'));
         const body=new FormData(); body.append('file',file); xhr.send(body);
       });
       setTreeRevision(value => value + 1); setNotice('Upload received. The file must pass validation and scanning before download.'); await load();
-    } catch { setError('Unable to upload the file. Check your permissions, size, and available quota.'); }
+    } catch (failure) { setError(failure instanceof UploadFailure ? failure.message : 'Unable to upload the file. Please try again.'); }
     finally { setBusy(false); }
   }
   async function download(file: FileEntry,version: Version) {
@@ -133,12 +154,14 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     finally { setFavoriteBusy(null); }
   }
   async function remove(file: FileEntry) {
-    setError('');
+    if (deletingRef.current) return;
+    deletingRef.current=true; setDeleting(true); setDeleteError(''); setError('');
     try {
       const token=await getToken(); const response=await fetch(`${base}/${file.id}`,{ method:'DELETE',headers:{ Authorization:`Bearer ${token}` } });
       if(!response.ok) throw new Error();
       setConfirmDelete(null); setTreeRevision(value => value + 1); setNotice('File deleted.'); await load();
-    } catch { setError('Unable to delete this file.'); }
+    } catch { setDeleteError('Unable to delete this file. Please try again.'); }
+    finally { deletingRef.current=false; setDeleting(false); }
   }
   async function createFolder(event: FormEvent) {
     event.preventDefault();
@@ -231,11 +254,15 @@ export function FilesPanel({ organizationId, getToken }: Props) {
   for (let item=current; item; item=folders.find(folder => folder.id===item?.parentId)) breadcrumbs.unshift(item);
   function dropped(event: DragEvent<HTMLDivElement>) { event.preventDefault(); if(!busy && event.dataTransfer.files[0]) void upload(event.dataTransfer.files[0]); }
   function chosen(event: ChangeEvent<HTMLInputElement>,fileId?: string) { const file=event.target.files?.[0]; if(file) void upload(file,fileId); event.target.value=''; }
+  function toggleVersions(id: string) {
+    setOpenVersions(previous => { const next=new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  }
 
   return <><section className="files-section" aria-labelledby="files-heading"><SectionHeader id="files-heading" eyebrow="YOUR DOCUMENTS" title="Files" description="Upload, organize, and share files." icon="file" />
     <div className="explorer-layout"><div ref={treeContainer}><FolderTree folders={folders} currentFolder={currentFolder} loading={loading} onSelect={id => void selectTreeFolder(id)} organizationId={organizationId} getToken={getToken} revision={treeRevision} onSelectFile={showTreeFile} onMoveItem={moveItem} movingName={moving?.name || null} onCancelMove={cancelMove} creating={creatingFolder} folderName={newFolder} saving={savingFolder} error={folderError} onStartCreate={() => setCreatingFolder(true)} onFolderNameChange={setNewFolder} onCreate={createFolder} onCancelCreate={cancelFolderCreation} /></div><div className="explorer-content">
     {!favoritesOnly && <nav className="breadcrumbs" aria-label="Folder path"><button className="breadcrumb" onClick={() => enterFolder(null)}>Files</button>{breadcrumbs.map(folder => <span key={folder.id}><span aria-hidden="true"> / </span><button className="breadcrumb" aria-current={folder.id===currentFolder ? 'location' : undefined} onClick={() => enterFolder(folder.id)}>{folder.name}</button></span>)}</nav>}
     {busy && <p role="status">Uploading: <progress value={progress} max={100}>{progress}%</progress> {progress}%</p>}
+    {loadError && <div className="refresh-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void load()}>Retry</button></div>}
     {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <div className="file-toolbar"><div><h3>{favoritesOnly ? 'Favorites' : current ? current.name : 'Files'}</h3></div><div className="actions"><button type="button" className="secondary favorites-filter" aria-pressed={favoritesOnly} onClick={() => { setFavoritesOnly(!favoritesOnly); setOffset(0); setSearch(''); setRenaming(false); setConfirmFolderDelete(false); }}><Icon name="star" /> Favorites</button>{!favoritesOnly && <><div className="search-field"><label htmlFor="file-search" className="visually-hidden">Search files</label><Icon name="search" /><input id="file-search" placeholder="Search folder" value={search} onChange={event => { setSearch(event.target.value); setOffset(0); }} /></div><label className="sort-control">Sort<select aria-label="Sort files" value={sort} onChange={event => { setSort(event.target.value); setOffset(0); }}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="name">Name</option></select></label></>}</div></div>
     {quota && <p className="quota-note">Storage: {formatSize(quota.usedBytes)} of {formatSize(quota.quotaBytes)} used, including versions and pending cleanup.</p>}
@@ -246,13 +273,12 @@ export function FilesPanel({ organizationId, getToken }: Props) {
     <p className="format-note">PDFs: no links, forms, or encryption. PNGs: non-interlaced RGB or RGBA.</p></div>
     <div className="explorer-columns" aria-hidden="true"><span>Name</span><span>Status</span><span>Actions</span></div>
     {!favoritesOnly && folders.filter(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase()))).length > 0 && <ul className="folder-list" aria-label="Folders">{folders.filter(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase()))).map(folder => <li key={folder.id}><button className={`folder-card${dropTarget === folder.id ? ' is-drop-target' : ''}`} aria-label={folder.name} draggable onDragStart={event => beginItemDrag(event,{kind:'folder',id:folder.id,organizationId})} onDragOver={event => dragOverFolder(event,folder.id)} onDragLeave={() => setDropTarget(null)} onDrop={event => dropOnFolder(event,folder.id)} onClick={() => enterFolder(folder.id)}><span className="folder-identity"><span className="heading-icon"><Icon name="folder" /></span><strong>{folder.name}</strong></span><span className="folder-kind">Folder</span><Icon name="chevron" /></button></li>)}</ul>}
-    {loading && <p role="status">Loading files…</p>}{!loading && files.length===0 && (favoritesOnly || !folders.some(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase())))) && <div className="empty-state"><span className="empty-icon"><Icon name="folder" /></span><strong>{favoritesOnly ? 'No favorites yet' : search ? 'No matching files' : 'This folder is empty'}</strong><p>{favoritesOnly ? 'Star a file to find it here.' : search ? 'Try a different search term.' : 'Upload a file or create a folder to get started.'}</p></div>}
+    {loading && <p role="status">Loading files…</p>}{!loading && !loadError && files.length===0 && (favoritesOnly || !folders.some(folder => folder.parentId===currentFolder && (!search || folder.name.toLowerCase().includes(search.toLowerCase())))) && <div className="empty-state"><span className="empty-icon"><Icon name="folder" /></span><strong>{favoritesOnly ? 'No favorites yet' : search ? 'No matching files' : 'This folder is empty'}</strong><p>{favoritesOnly ? 'Star a file to find it here.' : search ? 'Try a different search term.' : 'Upload a file or create a folder to get started.'}</p></div>}
     <ul className="file-list">{files.map(file => <li key={file.id}><div className="file-title"><span className="drag-handle" draggable title="Drag to a folder" aria-hidden="true" onDragStart={event => beginItemDrag(event,{kind:'file',id:file.id,organizationId})}><Icon name="grip" /></span><span className="file-icon"><Icon name="file" /></span><div><strong>{file.name}</strong><p>Added {new Date(file.createdAt).toLocaleString()}</p></div><button type="button" className="favorite-button" aria-label={`${file.favorited ? 'Remove' : 'Add'} ${file.name} ${file.favorited ? 'from' : 'to'} favorites`} aria-pressed={file.favorited} disabled={favoriteBusy!==null} onClick={() => void toggleFavorite(file)}><Icon name="star" /></button></div>
-      <details className="file-details"><summary aria-label={`Show versions of ${file.name}`}><span>Versions</span><span className="details-count">{(versions[file.id] || []).length}</span>{versions[file.id]?.[0] && <StatusBadge status={versions[file.id][0].status}>{versions[file.id][0].status.toLowerCase().replaceAll('_',' ')}</StatusBadge>}<Icon name="chevron" /></summary><ul className="version-list">{(versions[file.id] || []).map(version => <li key={version.id}><div className="version-main"><StatusBadge status={version.status}>Version {version.versionNumber} · {version.status.toLowerCase().replaceAll('_',' ')}</StatusBadge><span className="file-size">{version.size.toLocaleString()} bytes</span></div>{version.status==='REJECTED' && <p className="version-help">{version.processingReason==='MALWARE_DETECTED' ? 'The malware scanner flagged this version. It cannot be downloaded.' : version.processingReason==='UNSUPPORTED_CONTENT' ? 'This file could not be validated. Check the supported formats and PDF restrictions.' : 'This version did not pass validation or scanning.'}</p>}{version.status==='FAILED' && <><p className="version-help">Processing failed. {version.retryable ? 'Try processing again.' : 'Upload a new version.'}</p>{version.retryable && <button className="secondary" onClick={() => void retryProcessing(file,version)}>Retry processing</button>}</>}{version.status==='UPLOADED' && version.processingReason==='PROCESSING_ERROR' && <p className="version-help">Processing was interrupted. A retry is scheduled.</p>}{version.status==='AVAILABLE' && <div className="version-actions"><button className="secondary" aria-label={`Download version ${version.versionNumber}`} onClick={() => void download(file,version)}><Icon name="download" /> Download</button>{import.meta.env.VITE_ENABLE_SHARING === 'true' && <button className="secondary" aria-label={`Share version ${version.versionNumber}`} onClick={() => setShareTarget({fileId:file.id,versionId:version.id,name:file.name})}><Icon name="share" /> Share</button>}</div>}</li>)}</ul></details>
+      <button type="button" className="file-details" aria-label={`Show versions of ${file.name}`} aria-expanded={openVersions.has(file.id)} aria-controls={`versions-${file.id}`} onClick={() => toggleVersions(file.id)}><span>Versions</span><span className="details-count">{(versions[file.id] || []).length}</span>{versions[file.id]?.[0] && <StatusBadge status={versions[file.id][0].status}>{versions[file.id][0].status.toLowerCase().replaceAll('_',' ')}</StatusBadge>}<Icon name="chevron" /></button><ul id={`versions-${file.id}`} className="version-list" hidden={!openVersions.has(file.id)}>{(versions[file.id] || []).map(version => <li key={version.id}><div className="version-main"><StatusBadge status={version.status}>Version {version.versionNumber} · {version.status.toLowerCase().replaceAll('_',' ')}</StatusBadge><span className="file-size">{version.size.toLocaleString()} bytes</span></div>{version.status==='REJECTED' && <p className="version-help">{version.processingReason==='MALWARE_DETECTED' ? 'The malware scanner flagged this version. It cannot be downloaded.' : version.processingReason==='UNSUPPORTED_CONTENT' ? 'This file could not be validated. Check the supported formats and PDF restrictions.' : 'This version did not pass validation or scanning.'}</p>}{version.status==='FAILED' && <><p className="version-help">Processing failed. {version.retryable ? 'Try processing again.' : 'Upload a new version.'}</p>{version.retryable && <button className="secondary" onClick={() => void retryProcessing(file,version)}>Retry processing</button>}</>}{version.status==='UPLOADED' && version.processingReason==='PROCESSING_ERROR' && <p className="version-help">Processing was interrupted. A retry is scheduled.</p>}{version.status==='AVAILABLE' && <div className="version-actions"><button className="secondary" aria-label={`Download version ${version.versionNumber}`} onClick={() => void download(file,version)}><Icon name="download" /> Download</button>{import.meta.env.VITE_ENABLE_SHARING === 'true' && <button className="secondary" aria-label={`Share version ${version.versionNumber}`} onClick={() => setShareTarget({fileId:file.id,versionId:version.id,name:file.name})}><Icon name="share" /> Share</button>}</div>}</li>)}</ul>
       <div className="file-actions">{versions[file.id]?.[0]?.status==='AVAILABLE' && <button className="secondary row-action" aria-label={`Download latest version of ${file.name}`} title="Download latest" onClick={() => void download(file,versions[file.id][0])}><Icon name="download" /></button>}<label className="version-upload row-action" title="Upload new version"><Icon name="upload" /><span className="visually-hidden">New version</span><input type="file" aria-label="Upload a new version" accept="image/png,application/pdf" disabled={busy} onChange={event => chosen(event,file.id)} /></label><button className="secondary row-action" aria-label={`Move ${file.name}`} title="Move" disabled={folderActionBusy} onClick={() => startMove({kind:'file',id:file.id,name:file.name})}><Icon name="folder" /></button>
-      <button className="text-danger row-action" aria-label={`Delete ${file.name}`} title="Delete" onClick={() => setConfirmDelete(file)}><Icon name="trash" /></button></div>
-      {confirmDelete?.id===file.id && <div className="delete-confirm" role="group" aria-label={`Confirm deletion of ${file.name}`}><p>Delete this file and all versions? This cannot be undone.</p><div className="actions"><button className="danger" aria-label="Confirm deletion" onClick={() => void remove(file)}><Icon name="trash" /> Delete</button><button className="secondary" onClick={() => setConfirmDelete(null)}>Cancel</button></div></div>}</li>)}</ul>
+      <button className="text-danger row-action" aria-label={`Delete ${file.name}`} title="Delete" onClick={() => { setDeleteError(''); setConfirmDelete(file); }}><Icon name="trash" /></button></div></li>)}</ul>
     {(offset>0 || files.length>=20) && <div className="actions file-pagination"><button className="secondary" disabled={offset===0} onClick={() => setOffset(Math.max(0,offset-20))}>Previous</button><button className="secondary" disabled={files.length<20} onClick={() => setOffset(offset+20)}>Next</button></div>}
     </div></div>
-  </section>{import.meta.env.VITE_ENABLE_SHARING === 'true' && <SharesPanel organizationId={organizationId} getToken={getToken} target={shareTarget} close={() => setShareTarget(null)} />}</>;
+  </section>{confirmDelete && <ConfirmDeleteDialog name={confirmDelete.name} deleting={deleting} error={deleteError} onCancel={() => { if (!deletingRef.current) setConfirmDelete(null); }} onConfirm={() => void remove(confirmDelete)} />}{import.meta.env.VITE_ENABLE_SHARING === 'true' && <SharesPanel organizationId={organizationId} getToken={getToken} target={shareTarget} close={() => setShareTarget(null)} />}</>;
 }

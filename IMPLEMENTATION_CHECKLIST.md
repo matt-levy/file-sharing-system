@@ -2,6 +2,7 @@
 
 ## Local product and reliability work
 
+- [x] Verify clearer upload and sharing failures, refresh recovery and removed-member sharing denial with PostgreSQL and browser tests
 - [x] Folder rename, file sorting, quota visibility and clearer processing feedback
 - [x] Processing recovery and actionable, secret-safe operational signals
 - [x] Resilient local invitation delivery without storing invitation tokens in plaintext

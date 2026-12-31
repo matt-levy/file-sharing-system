@@ -61,6 +61,8 @@ External file sharing is enabled in loopback-only local Compose and disabled by 
 
 Failed file processing is retried automatically up to three times; an authorized member can retry a failed stored version from the dashboard. Rejected content cannot be retried this way, and every retry repeats validation and scanning. Scanner readiness failures and processing errors emit token-free warnings.
 
+The file view reports upload size or quota failures, connection failures, and expired sessions. If a periodic file or share refresh fails, use Retry; the warning clears when a refresh succeeds. Share invitations report rate limiting and prevent repeated submission while a request is in flight.
+
 Uploads reserve quota and hold a database row lock while the object is written. A separate, restricted storage identity reconciles abandoned reservations and exact object keys after a one-hour grace period; it rechecks reconciled keys daily. Deleted versions are removed by a retryable worker, which waits for active scanning to finish. Quota is released after storage deletion is confirmed. Independently launched applications and frontend builds keep file features disabled unless explicitly configured; Compose enables them only for the loopback-bound local stack.
 
 When the experimental worker is enabled for controlled testing, it checks scanner availability and the signature database timestamp before and after each scan; the default maximum age is 168 hours and can be changed with `SCANNER_MAX_SIGNATURE_AGE_HOURS`. Failed checks prevent availability, and the application health endpoint reports scanner readiness. An external monitoring system is still needed to poll health and alert operators.

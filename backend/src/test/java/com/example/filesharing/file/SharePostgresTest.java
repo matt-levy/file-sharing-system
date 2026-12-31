@@ -93,6 +93,15 @@ class SharePostgresTest {
         assertThat(shares.access(recipient,token).storageVersion()).isEqualTo("immutable-1");
         var share=shares.list(owner,org).getFirst();
         assertThat(share.downloads()).isEqualTo(1);
+        assertThat(shares.history(owner,org,share.id())).hasSize(1);
+        assertThatThrownBy(() -> shares.history(jwt(UUID.randomUUID().toString(),"other@example.test",true),org,share.id()))
+                .isInstanceOf(ResponseStatusException.class);
+        UUID recipientUser=UUID.randomUUID();
+        db.update("INSERT INTO app_user(id,issuer,subject,email) VALUES (?,?,?,?)",recipientUser,ISSUER,recipient.getSubject(),"recipient@example.test");
+        db.update("INSERT INTO organization_membership(organization_id,user_id,role_code) VALUES (?,?,'MEMBER')",org,recipientUser);
+        assertThatThrownBy(() -> shares.access(recipient,token)).isInstanceOf(ResponseStatusException.class);
+        assertThat(shares.history(owner,org,share.id())).hasSize(1);
+        db.update("UPDATE organization_membership SET removed_at=now() WHERE organization_id=? AND user_id=?",org,recipientUser);
         db.update("UPDATE invitation_delivery SET status='PENDING',next_attempt_at=now() WHERE invitation_id=?",share.id());
         deliveryWorker.processNext();
         verify(mail,times(1)).send(any(SimpleMailMessage.class));
@@ -109,6 +118,12 @@ class SharePostgresTest {
         db.update("UPDATE stored_file SET deleted_at=NULL WHERE id=?",file);
         shares.revoke(owner,org,share.id());
         assertThatThrownBy(() -> shares.access(recipient,token)).isInstanceOf(ResponseStatusException.class);
+        assertThat(shares.history(owner,org,share.id())).hasSize(2);
+        db.update("UPDATE organization_membership SET removed_at=now() WHERE organization_id=? AND user_id=?",org,user);
+        assertThatThrownBy(() -> shares.list(owner,org)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> shares.history(owner,org,share.id())).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> shares.create(owner,org,file,version,"recipient@example.test",Instant.now().plus(1,ChronoUnit.DAYS)))
+                .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> shares.list(jwt(UUID.randomUUID().toString(),"other@example.test",true),org))
                 .isInstanceOf(ResponseStatusException.class);
     }

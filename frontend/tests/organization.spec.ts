@@ -73,8 +73,22 @@ test('shares a scanned PDF only with its verified recipient and revokes access',
   await page.getByRole('button',{name:'Share version 1'}).click();
   const dialog=page.getByRole('dialog');
   await dialog.getByLabel('Recipient email').fill(recipientAddress);
+  const shareUrl=/\/api\/organizations\/[^/]+\/shares$/;
+  await page.route(shareUrl, route => route.request().method()==='POST' ? route.fulfill({status:429}) : route.continue());
   await dialog.getByRole('button',{name:'Send invitation'}).click();
+  await expect(page.getByRole('alert')).toContainText('Too many invitations');
+  await page.unroute(shareUrl);
+  let sendAttempts=0;
+  await page.route(shareUrl, async route => {
+    if (route.request().method()==='POST') { sendAttempts++; await new Promise(resolve => setTimeout(resolve,500)); }
+    await route.continue();
+  });
+  await dialog.getByRole('button',{name:'Send invitation'}).click();
+  await expect(dialog.getByRole('button',{name:'Send invitation'})).toBeDisabled();
   await expect(page.getByText('Invitation queued for delivery.')).toBeVisible();
+  expect(sendAttempts).toBe(1);
+  await page.unroute(shareUrl);
+  await expect(page.getByRole('alert')).toHaveCount(0);
   const link=await emailLink(page,recipientAddress,'#share=');
   const otherContext=await browser.newContext(), other=await otherContext.newPage();
   await other.goto(link);
@@ -190,6 +204,22 @@ test('uploads, scans, downloads, versions, and deletes a file', async ({ page, b
   await page.getByRole('button', { name: 'Create organization' }).click();
   await expect(page.getByText(org)).toBeVisible();
   await page.getByRole('button', { name: 'Open organization' }).click();
+  let failRefresh=true;
+  const refreshUrl=/\/api\/organizations\/[^/]+\/files\?limit=20&/;
+  await page.route(refreshUrl, route => {
+    if (failRefresh) { failRefresh=false; return route.fulfill({status:503}); }
+    return route.continue();
+  });
+  await expect(page.getByRole('alert')).toContainText('Unable to refresh files', {timeout:15_000});
+  await expect(page.getByText('This folder is empty')).toHaveCount(0);
+  await page.getByRole('button', {name:'Retry',exact:true}).click();
+  await expect(page.getByText('Unable to refresh files. Check your connection and try again.')).toHaveCount(0);
+  await page.unroute(refreshUrl);
+  const fileUrl=/\/api\/organizations\/[^/]+\/files$/;
+  await page.route(fileUrl, route => route.request().method()==='POST' ? route.fulfill({status:413}) : route.continue());
+  await page.locator('input[type=file]').first().setInputFiles({ name: filename, mimeType: 'image/png', buffer: cleanPng });
+  await expect(page.getByRole('alert')).toContainText('too large or exceeds');
+  await page.unroute(fileUrl);
   const uploadResponse=page.waitForResponse(response => response.request().method()==='POST' && /\/api\/organizations\/[^/]+\/files$/.test(response.url()));
   await page.locator('input[type=file]').first().setInputFiles({ name: filename, mimeType: 'image/png', buffer: cleanPng });
   const uploaded=await uploadResponse;
@@ -201,7 +231,14 @@ test('uploads, scans, downloads, versions, and deletes a file', async ({ page, b
   await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
   await expect(page.locator('.explorer-columns')).toContainText('Name');
   await expect(page.locator('.explorer-columns')).toContainText('Status');
-  await page.getByLabel(`Show versions of ${filename}`).click();
+  await expect(page.getByRole('button', { name: `Download latest version of ${filename}` })).toBeVisible({timeout:60_000});
+  const versionsToggle=page.getByLabel(`Show versions of ${filename}`);
+  const closedPosition=await versionsToggle.boundingBox();
+  await versionsToggle.click();
+  await expect(versionsToggle).toHaveAttribute('aria-expanded','true');
+  const openPosition=await versionsToggle.boundingBox();
+  expect(openPosition?.x).toBe(closedPosition?.x);
+  expect(openPosition?.y).toBe(closedPosition?.y);
   await expect(page.getByRole('button', { name: 'Download version 1' })).toBeVisible({ timeout:60_000 });
   await expect(page.getByRole('button', { name: `Download latest version of ${filename}` })).toBeVisible();
   await page.getByRole('button', {name:`Add ${filename} to favorites`}).click();
@@ -324,9 +361,19 @@ test('uploads, scans, downloads, versions, and deletes a file', async ({ page, b
   await expect(page.getByText(/Version 3 · rejected/)).toBeVisible({ timeout:60_000 });
   await expect(page.getByRole('button', { name: 'Download version 3' })).toHaveCount(0);
   await page.getByRole('button', { name: `Delete ${filename}` }).click();
-  await page.getByRole('button', { name: 'Cancel' }).click();
+  const deleteDialog=page.getByRole('dialog', {name:'Delete file?'});
+  await expect(deleteDialog).toContainText(filename);
+  await expect(deleteDialog.getByRole('button', {name:'Cancel'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(deleteDialog).toHaveCount(0);
+  await expect(page.getByRole('button', {name:`Delete ${filename}`})).toBeFocused();
   await expect(fileList.getByText(filename,{ exact:true })).toBeVisible();
   await page.getByRole('button', { name: `Delete ${filename}` }).click();
-  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  const deleteUrl=`**/api/organizations/${ownerOrg}/files/${uploadedFile}`;
+  await page.route(deleteUrl, route => route.request().method()==='DELETE' ? route.fulfill({status:500}) : route.continue());
+  await deleteDialog.getByRole('button', {name:'Confirm deletion'}).click();
+  await expect(deleteDialog.getByRole('alert')).toContainText('Unable to delete');
+  await page.unroute(deleteUrl);
+  await deleteDialog.getByRole('button', {name:'Confirm deletion'}).click();
   await expect(fileList.getByText(filename,{ exact:true })).toHaveCount(0);
 });
